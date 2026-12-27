@@ -1,14 +1,17 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Quantum103/Tele_arch/shared/pkg/servicehttp"
 )
@@ -39,19 +42,15 @@ type routeDefinition struct {
 // the service that implements each endpoint.
 type Proxy struct {
 	routes []route
+	healthURLs []string
 }
 
-func NewProxy(upstreams Upstreams, internalToken string) (*Proxy, error) {
-	internalToken = strings.TrimSpace(internalToken)
-	if internalToken == "" {
-		return nil, errors.New("internal service token is required")
-	}
-
+func NewProxy(upstreams Upstreams, trustedProxyCIDRs ...*net.IPNet) (*Proxy, error) {
 	definitions := []routeDefinition{
 		// DOCX course imports are more specific than the lessons course-authoring
 		// routes. Longest-match ordering makes this exception deterministic.
-		{"/api/v1/staff/admin/courses/*/import/docx/**", true, "importDOCX", upstreams.ImportDOCX},
-		{"/api/v1/staff/admin/import/docx/", false, "importDOCX", upstreams.ImportDOCX},
+		{"/api/v1/staff/admin/courses/*/import/docx/**", true, "importdocx", upstreams.ImportDOCX},
+		{"/api/v1/staff/admin/import/docx/", false, "importdocx", upstreams.ImportDOCX},
 
 		// Auth Service owns staff and Mini App authentication.
 		{"/api/v1/staff/auth/", false, "auth-service", upstreams.Auth},
@@ -91,9 +90,17 @@ func NewProxy(upstreams Upstreams, internalToken string) (*Proxy, error) {
 		"auth-service": upstreams.Auth,
 		"user-service": upstreams.User,
 		"lessons":      upstreams.Lessons,
-		"importDOCX":   upstreams.ImportDOCX,
+		"importdocx":   upstreams.ImportDOCX,
 	}
-	p := &Proxy{routes: make([]route, 0, len(definitions))}
+	p := &Proxy{routes: make([]route, 0, len(definitions)), healthURLs: make([]string, 0, len(rawURLs))}
+	for _, serviceName := range []string{"auth-service", "user-service", "lessons", "importdocx"} {
+		upstream, err := parseUpstream(rawURLs[serviceName])
+		if err != nil {
+			return nil, fmt.Errorf("invalid health upstream for %s: %w", serviceName, err)
+		}
+		p.healthURLs = append(p.healthURLs, strings.TrimRight(upstream.String(), "/")+"/health/ready")
+	}
+
 	for _, definition := range definitions {
 		target := targets[definition.service]
 		if target == nil {
@@ -101,7 +108,7 @@ func NewProxy(upstreams Upstreams, internalToken string) (*Proxy, error) {
 			if err != nil {
 				return nil, fmt.Errorf("invalid upstream for %s: %w", definition.service, err)
 			}
-			target = newReverseProxy(upstream, internalToken)
+			target = newReverseProxy(upstream, trustedProxyCIDRs...)
 			targets[definition.service] = target
 		}
 		p.routes = append(p.routes, route{
@@ -121,20 +128,54 @@ func NewProxy(upstreams Upstreams, internalToken string) (*Proxy, error) {
 	return p, nil
 }
 
-func newReverseProxy(target *url.URL, internalToken string) *httputil.ReverseProxy {
+// newUpstreamTransport bounds connection establishment and time spent waiting
+// for the first upstream response headers. Client.Timeout stays unset so SSE,
+// WebSocket upgrades and long response streams are not cut off after headers.
+func newUpstreamTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	transport.DialContext = dialer.DialContext
+	transport.TLSHandshakeTimeout = 5 * time.Second
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	transport.ExpectContinueTimeout = time.Second
+	transport.IdleConnTimeout = 90 * time.Second
+	transport.MaxIdleConns = 128
+	transport.MaxIdleConnsPerHost = 32
+	transport.MaxConnsPerHost = 64
+	return transport
+}
+
+func newReverseProxy(target *url.URL, trustedProxyCIDRs ...*net.IPNet) *httputil.ReverseProxy {
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = newUpstreamTransport()
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		publicHost := req.Host
+		remoteIP := remoteIP(req.RemoteAddr)
+		trusted := isTrustedProxy(remoteIP, trustedProxyCIDRs)
+		forwardedProto := "http"
+		if req.TLS != nil {
+			forwardedProto = "https"
+		}
+		forwardedFor := remoteIP.String()
+		if trusted {
+			if proto := strings.ToLower(strings.TrimSpace(req.Header.Get("X-Forwarded-Proto"))); proto == "http" || proto == "https" {
+				forwardedProto = proto
+			}
+			// Nginx overwrites this header with the validated immediate client
+			// address. Accept only one IP literal; never pass a client-supplied
+			// comma-separated forwarding chain through the trust boundary.
+			if clientIP := net.ParseIP(strings.TrimSpace(req.Header.Get("X-Forwarded-For"))); clientIP != nil {
+				forwardedFor = clientIP.String()
+			}
+		}
 		originalDirector(req)
 		req.Header.Set("X-Forwarded-Host", publicHost)
-		if req.TLS != nil {
-			req.Header.Set("X-Forwarded-Proto", "https")
-		} else {
-			req.Header.Set("X-Forwarded-Proto", "http")
-		}
-		// Replace, never append to or trust, a client-supplied internal token.
-		req.Header.Set(servicehttp.InternalServiceTokenHeader, internalToken)
+		req.Header.Set("X-Forwarded-Proto", forwardedProto)
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		// Public requests never carry service credentials. Strip client-supplied
+		// values instead of injecting a shared secret into every upstream request.
+		req.Header.Del(servicehttp.InternalServiceTokenHeader)
 	}
 
 	// Flush streaming responses immediately. ReverseProxy also has native
@@ -144,6 +185,26 @@ func newReverseProxy(target *url.URL, internalToken string) *httputil.ReversePro
 		writeError(w, http.StatusServiceUnavailable, "service_unavailable")
 	}
 	return proxy
+}
+
+func remoteIP(remoteAddr string) net.IP {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err == nil {
+		return net.ParseIP(host)
+	}
+	return net.ParseIP(strings.TrimSpace(remoteAddr))
+}
+
+func isTrustedProxy(ip net.IP, trusted []*net.IPNet) bool {
+	if ip == nil {
+		return false
+	}
+	for _, network := range trusted {
+		if network != nil && network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +217,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health/live" {
 			servicehttp.LiveHandler("gateway").ServeHTTP(w, r)
 		} else {
-			servicehttp.ReadinessHandler("gateway", func(*http.Request) error { return nil }).ServeHTTP(w, r)
+			servicehttp.ReadinessHandler("gateway", func(request *http.Request) error { return p.CheckReady(request.Context()) }).ServeHTTP(w, r)
 		}
 		return
 	}
@@ -241,4 +302,33 @@ func writeError(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+}
+
+
+// CheckReady verifies every public API owner, not merely the Gateway listener.
+// A bounded per-upstream timeout prevents a single failed service from hanging
+// the readiness probe; Docker Compose can then hold edge traffic until all
+// mandatory backend services are accepting requests.
+func (p *Proxy) CheckReady(parent context.Context) error {
+	if p == nil || len(p.healthURLs) == 0 {
+		return errors.New("gateway has no configured upstream health checks")
+	}
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 750 * time.Millisecond}
+	for _, healthURL := range p.healthURLs {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+		if err != nil {
+			return fmt.Errorf("create upstream readiness request: %w", err)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			return fmt.Errorf("upstream %s is not ready: %w", healthURL, err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			return fmt.Errorf("upstream %s readiness returned HTTP %d", healthURL, response.StatusCode)
+		}
+	}
+	return nil
 }

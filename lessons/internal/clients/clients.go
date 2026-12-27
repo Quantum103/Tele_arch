@@ -14,6 +14,7 @@ import (
  "time"
 
  "github.com/Quantum103/Tele_arch/lessons/internal/domain"
+ "github.com/Quantum103/Tele_arch/shared/pkg/servicehttp"
 )
 
 var ErrDependencyUnavailable = errors.New("required service unavailable")
@@ -21,7 +22,9 @@ var ErrDependencyUnavailable = errors.New("required service unavailable")
 type Config struct {
  AuthBaseURL string
  UserBaseURL string
- InternalToken string
+ AuthServiceToken string
+ UserServiceToken string
+ InternalToken string // deprecated; ignored
  HTTPClient *http.Client
 }
 type AuthClient struct { baseURL,token string; http *http.Client }
@@ -59,11 +62,21 @@ type accessRequest struct {
 }
 
 func New(cfg Config)(*AuthClient,*UserClient,error){
- token:=strings.TrimSpace(cfg.InternalToken);if token==""{return nil,nil,errors.New("INTERNAL_SERVICE_TOKEN is required")}
- client:=cfg.HTTPClient;if client==nil{client=&http.Client{Timeout:5*time.Second}}
+ authToken:=strings.TrimSpace(cfg.AuthServiceToken)
+ userToken:=strings.TrimSpace(cfg.UserServiceToken)
+ if err:=servicehttp.ValidateInternalServiceTokens(map[string]string{"auth-service":authToken,"user-service":userToken});err!=nil{return nil,nil,fmt.Errorf("service peer credentials: %w",err)}
+ client:=internalHTTPClient(cfg.HTTPClient,5*time.Second)
  authURL,err:=normalizeBaseURL(cfg.AuthBaseURL);if err!=nil{return nil,nil,fmt.Errorf("AUTH_SERVICE_URL: %w",err)}
  userURL,err:=normalizeBaseURL(cfg.UserBaseURL);if err!=nil{return nil,nil,fmt.Errorf("USER_SERVICE_URL: %w",err)}
- return &AuthClient{baseURL:authURL,token:token,http:client},&UserClient{baseURL:userURL,token:token,http:client},nil
+ return &AuthClient{baseURL:authURL,token:authToken,http:client},&UserClient{baseURL:userURL,token:userToken,http:client},nil
+}
+
+// internalHTTPClient keeps service credentials inside the intended trust boundary.
+func internalHTTPClient(client *http.Client, fallback time.Duration) *http.Client {
+ if client==nil { client=&http.Client{Timeout:fallback} }
+ clone:=*client
+ clone.CheckRedirect=func(_ *http.Request,_ []*http.Request)error{return http.ErrUseLastResponse}
+ return &clone
 }
 func normalizeBaseURL(raw string)(string,error){
  u,err:=url.Parse(strings.TrimSpace(raw))
@@ -154,4 +167,34 @@ func mapInternalStatus(status int)error{
  case http.StatusTooManyRequests:return domain.ErrRateLimited
  default:if status>=500{return fmt.Errorf("%w: HTTP %d",ErrDependencyUnavailable,status)};return fmt.Errorf("internal dependency returned HTTP %d",status)
  }
+}
+
+
+// CheckReady verifies Auth Service readiness without using a business endpoint.
+func (c *AuthClient) CheckReady(ctx context.Context) error {
+	return checkServiceReady(ctx, c.http, c.baseURL)
+}
+
+// CheckReady verifies User Service readiness, including its required Auth and DB dependencies.
+func (c *UserClient) CheckReady(ctx context.Context) error {
+	return checkServiceReady(ctx, c.http, c.baseURL)
+}
+
+func checkServiceReady(ctx context.Context, client *http.Client, baseURL string) error {
+	if client == nil || strings.TrimSpace(baseURL) == "" {
+		return ErrDependencyUnavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/health/ready", nil)
+	if err != nil {
+		return fmt.Errorf("%w: create readiness request: %v", ErrDependencyUnavailable, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: readiness request failed: %v", ErrDependencyUnavailable, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("%w: readiness returned HTTP %d", ErrDependencyUnavailable, resp.StatusCode)
+	}
+	return nil
 }

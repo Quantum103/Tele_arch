@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -30,6 +31,9 @@ func main() {
 
 	redisClient := redis.NewClient(&redis.Options{
 		Addr: cfg.RedisAddr, Password: cfg.RedisPassword, DB: cfg.RedisDB,
+		DialTimeout: 3 * time.Second, ReadTimeout: 2 * time.Second,
+		WriteTimeout: 2 * time.Second, PoolTimeout: 2 * time.Second,
+		PoolSize: 16, MinIdleConns: 1, MaxRetries: 2,
 	})
 	defer func() {
 		if err := redisClient.Close(); err != nil {
@@ -72,7 +76,7 @@ func main() {
 
 	handler := httpapi.NewHandler(authAPI, httpapi.Config{
 		Logger: logger, CookieSecure: cfg.CookieSecure,
-		InternalServiceToken: cfg.InternalServiceToken,
+		InternalServiceTokens: cfg.InternalServiceTokens,
 		TelegramBotToken: cfg.TelegramBotToken,
 		MiniAppSessions: httpapi.NewRedisMiniAppSessionStore(redisClient),
 		MiniAppRateLimiter: httpapi.NewRedisMiniAppRequestRateLimiter(redisClient),
@@ -86,8 +90,8 @@ func main() {
 	mux.Handle("/health/ready", servicehttp.ReadinessHandler(serviceName, func(r *http.Request) error {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		if cfg.InternalServiceToken == "" {
-			return errors.New("INTERNAL_SERVICE_TOKEN is not configured")
+		if err := servicehttp.ValidateInternalServiceTokens(cfg.InternalServiceTokens); err != nil {
+			return fmt.Errorf("internal peer credentials: %w", err)
 		}
 		if len(cfg.MFAEncryptionKey) != 32 {
 			return errors.New("AUTH_MFA_ENCRYPTION_KEY is not configured")
@@ -112,6 +116,12 @@ func main() {
 	defer stop()
 	if err := servicehttp.Run(ctx, cfg.HTTPAddr, mux); err != nil {
 		logger.Error("service stopped", "service", serviceName, "error", err)
+		if databasePool != nil {
+			databasePool.Close()
+		}
+		if closeErr := redisClient.Close(); closeErr != nil {
+			logger.Warn("close Redis client after server failure", "error", closeErr)
+		}
 		os.Exit(1)
 	}
 }

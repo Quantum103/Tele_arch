@@ -2,10 +2,12 @@ package handlers
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha1"
 	"encoding/base64"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +27,7 @@ func testUpstreams() Upstreams {
 }
 
 func TestRouteInventoryHasAnOwner(t *testing.T) {
-	proxy, err := NewProxy(testUpstreams(), "gateway-secret")
+	proxy, err := NewProxy(testUpstreams())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,9 +114,9 @@ func TestRouteInventoryHasAnOwner(t *testing.T) {
 		{"/api/v1/miniapp/lesson-enrollments/3/questions/navigate", "lessons"},
 		{"/api/v1/miniapp/lesson-enrollments/3/complete", "lessons"},
 
-		{"/api/v1/staff/admin/import/docx/preview", "importDOCX"},
-		{"/api/v1/staff/admin/courses/4/import/docx", "importDOCX"},
-		{"/api/v1/staff/admin/courses/4/import/docx/jobs/2", "importDOCX"},
+		{"/api/v1/staff/admin/import/docx/preview", "importdocx"},
+		{"/api/v1/staff/admin/courses/4/import/docx", "importdocx"},
+		{"/api/v1/staff/admin/courses/4/import/docx/jobs/2", "importdocx"},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -131,7 +133,7 @@ func TestRouteInventoryHasAnOwner(t *testing.T) {
 }
 
 func TestRouteMatchingUsesLongestMatchAndPathBoundaries(t *testing.T) {
-	proxy, err := NewProxy(testUpstreams(), "gateway-secret")
+	proxy, err := NewProxy(testUpstreams())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,8 +141,8 @@ func TestRouteMatchingUsesLongestMatchAndPathBoundaries(t *testing.T) {
 		path    string
 		service string
 	}{
-		{"/api/v1/staff/admin/courses/42/import/docx", "importDOCX"},
-		{"/api/v1/staff/admin/courses/42/import/docx/preview", "importDOCX"},
+		{"/api/v1/staff/admin/courses/42/import/docx", "importdocx"},
+		{"/api/v1/staff/admin/courses/42/import/docx/preview", "importdocx"},
 		{"/api/v1/staff/admin/courses/42/lessons", "lessons"},
 		{"/api/v1/staff/admin/staff/42/roles", "user-service"},
 		{"/api/v1/staff/telegram/status", "user-service"},
@@ -162,7 +164,7 @@ func TestRouteMatchingUsesLongestMatchAndPathBoundaries(t *testing.T) {
 	}
 }
 
-func TestProxyPreservesRequestAndResponseAndOverwritesInternalToken(t *testing.T) {
+func TestProxyPreservesRequestAndResponseAndStripsInternalToken(t *testing.T) {
 	type observed struct {
 		method, requestURI, body, cookie, token, customHeader string
 	}
@@ -186,7 +188,7 @@ func TestProxyPreservesRequestAndResponseAndOverwritesInternalToken(t *testing.T
 	upstreams := testUpstreams()
 	upstreams.User = user.URL
 	upstreams.Auth, upstreams.Lessons, upstreams.ImportDOCX = user.URL, user.URL, user.URL
-	proxy, err := NewProxy(upstreams, "gateway-secret")
+	proxy, err := NewProxy(upstreams)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,14 +229,14 @@ func TestProxyPreservesRequestAndResponseAndOverwritesInternalToken(t *testing.T
 		got.requestURI != "/api/v1/staff/admin/staff/42/status?source=panel&active=false" ||
 		got.body != "request-body" ||
 		got.cookie != "staff_session=opaque; staff_csrf=csrf" ||
-		got.token != "gateway-secret" ||
+		got.token != "" ||
 		got.customHeader != "must-survive" {
 		t.Fatalf("request contract was not preserved: %+v", got)
 	}
 }
 
 func TestInternalNamespaceIsNotPublic(t *testing.T) {
-	proxy, err := NewProxy(testUpstreams(), "gateway-secret")
+	proxy, err := NewProxy(testUpstreams())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +273,7 @@ func TestReverseProxyFlushesStreamingResponses(t *testing.T) {
 	upstreams := testUpstreams()
 	upstreams.User = upstream.URL
 	upstreams.Auth, upstreams.Lessons, upstreams.ImportDOCX = upstream.URL, upstream.URL, upstream.URL
-	proxy, err := NewProxy(upstreams, "gateway-secret")
+	proxy, err := NewProxy(upstreams)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +325,7 @@ func TestReverseProxySupportsWebSocketUpgrade(t *testing.T) {
 	upstreams := testUpstreams()
 	upstreams.User = upstream.URL
 	upstreams.Auth, upstreams.Lessons, upstreams.ImportDOCX = upstream.URL, upstream.URL, upstream.URL
-	proxy, err := NewProxy(upstreams, "gateway-secret")
+	proxy, err := NewProxy(upstreams)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,4 +365,169 @@ func websocketAccept(key string) string {
 	const websocketGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 	sum := sha1.Sum([]byte(key + websocketGUID))
 	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+func TestReverseProxyTrustsForwardedHeadersOnlyFromConfiguredPeer(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-Forwarded-Proto"); got != "https" {
+			t.Errorf("X-Forwarded-Proto = %q, want https", got)
+		}
+		if got := r.Header.Get("X-Forwarded-For"); got != "203.0.113.7" {
+			t.Errorf("X-Forwarded-For = %q, want 203.0.113.7", got)
+		}
+		if got := r.Header.Get("X-Forwarded-Host"); got != "learning.example" {
+			t.Errorf("X-Forwarded-Host = %q, want learning.example", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, trusted, err := net.ParseCIDR("10.30.0.10/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := newReverseProxy(target, trusted)
+	request := httptest.NewRequest(http.MethodGet, "http://learning.example/api/v1/courses", nil)
+	request.RemoteAddr = "10.30.0.10:43122"
+	request.Header.Set("X-Forwarded-Proto", "https")
+	request.Header.Set("X-Forwarded-For", "203.0.113.7")
+	recorder := httptest.NewRecorder()
+	proxy.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNoContent)
+	}
+}
+
+func TestReverseProxyRejectsSpoofedForwardedHeadersFromUntrustedPeer(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-Forwarded-Proto"); got != "http" {
+			t.Errorf("X-Forwarded-Proto = %q, want http", got)
+		}
+		if got := r.Header.Get("X-Forwarded-For"); got != "192.0.2.44" {
+			t.Errorf("X-Forwarded-For = %q, want 192.0.2.44", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, trusted, err := net.ParseCIDR("10.30.0.10/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := newReverseProxy(target, trusted)
+	request := httptest.NewRequest(http.MethodGet, "http://learning.example/api/v1/courses", nil)
+	request.RemoteAddr = "192.0.2.44:43122"
+	request.Header.Set("X-Forwarded-Proto", "https")
+	request.Header.Set("X-Forwarded-For", "203.0.113.7")
+	recorder := httptest.NewRecorder()
+	proxy.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNoContent)
+	}
+}
+
+
+func TestCourseDOCXUploadPassesMultipartUnmodified(t *testing.T) {
+	type observed struct {
+		method, requestURI, contentType, cookie, csrf, trace string
+		body                                                []byte
+		contentLength                                       int64
+	}
+	observedRequests := make(chan observed, 1)
+	importDOCX := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read request body", http.StatusBadRequest)
+			return
+		}
+		observedRequests <- observed{
+			method: r.Method, requestURI: r.URL.RequestURI(),
+			contentType: r.Header.Get("Content-Type"),
+			cookie: r.Header.Get("Cookie"),
+			csrf: r.Header.Get("X-CSRF-Token"),
+			trace: r.Header.Get("X-Client-Trace"),
+			body: body, contentLength: r.ContentLength,
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("X-Import-Result", "created")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"lesson_id":42}`)
+	}))
+	defer importDOCX.Close()
+
+	var payload bytes.Buffer
+	writer := multipart.NewWriter(&payload)
+	part, err := writer.CreateFormFile("document", "lesson.docx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileBytes := []byte("PK\\x03\\x04-docx-payload")
+	if _, err := part.Write(fileBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wantBody := append([]byte(nil), payload.Bytes()...)
+	wantContentType := writer.FormDataContentType()
+
+	upstreams := testUpstreams()
+	upstreams.ImportDOCX = importDOCX.URL
+	proxy, err := NewProxy(upstreams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := httptest.NewServer(proxy)
+	defer gateway.Close()
+
+	request, err := http.NewRequest(
+		http.MethodPost,
+		gateway.URL+"/api/v1/staff/admin/courses/42/import/docx?source=admin&mode=append",
+		bytes.NewReader(wantBody),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", wantContentType)
+	request.Header.Set("Cookie", "staff_session=opaque; staff_csrf=csrf")
+	request.Header.Set("X-CSRF-Token", "csrf")
+	request.Header.Set("X-Client-Trace", "multipart-regression")
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseBody, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if response.StatusCode != http.StatusCreated || string(responseBody) != `{"lesson_id":42}` {
+		t.Fatalf("response = (%d, %q), want (201, lesson JSON)", response.StatusCode, responseBody)
+	}
+	if response.Header.Get("Content-Type") != "application/json; charset=utf-8" ||
+		response.Header.Get("X-Import-Result") != "created" {
+		t.Fatalf("upstream response headers were not preserved: %v", response.Header)
+	}
+
+	got := <-observedRequests
+	if got.method != http.MethodPost ||
+		got.requestURI != "/api/v1/staff/admin/courses/42/import/docx?source=admin&mode=append" ||
+		got.contentType != wantContentType ||
+		got.cookie != "staff_session=opaque; staff_csrf=csrf" ||
+		got.csrf != "csrf" ||
+		got.trace != "multipart-regression" ||
+		got.contentLength != int64(len(wantBody)) ||
+		!bytes.Equal(got.body, wantBody) {
+		t.Fatalf("multipart upload contract changed in Gateway: method=%q uri=%q contentType=%q contentLength=%d bodyEqual=%v headers=%+v",
+			got.method, got.requestURI, got.contentType, got.contentLength, bytes.Equal(got.body, wantBody), got)
+	}
 }

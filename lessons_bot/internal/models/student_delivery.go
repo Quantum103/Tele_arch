@@ -6,6 +6,7 @@ import "time"
 // It intentionally contains no staff-recipient notification fields.
 type StudentDelivery struct {
 	ID int64 `json:"id"`
+	LeaseToken string `json:"lease_token"`
 	ConversationID int64 `json:"conversation_id"`
 	RecipientChatID int64 `json:"recipient_chat_id"`
 	BodyText string `json:"body_text"`
@@ -14,4 +15,10 @@ type StudentDelivery struct {
 	PreparationErrorCode string `json:"preparation_error_code"`
 	AttemptCount int `json:"attempt_count"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+
+type StudentDeliveryAuthorization struct {
+	Current bool `json:"current"`
+	RecipientChatID int64 `json:"recipient_chat_id"`
 }

@@ -237,3 +237,105 @@ func (r *StudentRepository) EnsureCuratorAssigned(ctx context.Context, studentID
 	}
 	return nil
 }
+
+
+// GetCourseModePolicy returns the referral policy owned by User Service.
+func (r *StudentRepository) GetCourseModePolicy(ctx context.Context, studentID int64) (string, error) {
+	ctx = withStudentRLS(ctx, studentID)
+	if studentID <= 0 {
+		return "", ErrInvalidInput
+	}
+	var policy string
+	err := r.pool.QueryRow(ctx, `
+		SELECT COALESCE(NULLIF(course_mode_policy, ''), 'choice')
+		FROM students
+		WHERE id = $1
+	`, studentID).Scan(&policy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", mapDatabaseError("получить политику режима курса ученика", err)
+	}
+	return policy, nil
+}
+
+// HasActiveCurator reports whether the student currently has an eligible active assignment.
+func (r *StudentRepository) HasActiveCurator(ctx context.Context, studentID int64) (bool, error) {
+	ctx = withSystemAccess(ctx)
+	if studentID <= 0 {
+		return false, ErrInvalidInput
+	}
+	var hasCurator bool
+	err := r.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM student_curator_assignments assignment
+			JOIN staff_accounts staff ON staff.id = assignment.curator_staff_id
+			WHERE assignment.student_id = $1
+			  AND assignment.status = 'active'
+			  AND staff.account_status = 'active'
+			  AND EXISTS (
+				  SELECT 1
+				  FROM staff_role_assignments role_assignment
+				  JOIN staff_roles role ON role.id = role_assignment.role_id
+				  WHERE role_assignment.staff_id = staff.id
+				    AND role_assignment.revoked_at IS NULL
+				    AND role.role_code IN ('curator', 'administrator')
+			  )
+		)
+		FROM students
+		WHERE id = $1
+	`, studentID).Scan(&hasCurator)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, mapDatabaseError("проверить активное назначение куратора", err)
+	}
+	return hasCurator, nil
+}
+
+
+// GetActiveCuratorStaffID returns the current eligible assignment without exposing
+// any Lessons-owned data. System scope is required because the operation joins staff roles.
+func (r *StudentRepository) GetActiveCuratorStaffID(ctx context.Context, studentID int64) (*int64, error) {
+	ctx = withSystemAccess(ctx)
+	if studentID <= 0 {
+		return nil, ErrInvalidInput
+	}
+	var curatorID pgtype.Int8
+	err := r.pool.QueryRow(ctx, `
+		SELECT (
+			SELECT assignment.curator_staff_id
+			FROM student_curator_assignments assignment
+			JOIN staff_accounts staff ON staff.id = assignment.curator_staff_id
+			  AND staff.account_status = 'active'
+			WHERE assignment.student_id = student.id
+			  AND assignment.status = 'active'
+			  AND EXISTS (
+				  SELECT 1
+				  FROM staff_role_assignments role_assignment
+				  JOIN staff_roles role ON role.id = role_assignment.role_id
+				  WHERE role_assignment.staff_id = staff.id
+				    AND role_assignment.revoked_at IS NULL
+				    AND role.role_code IN ('curator', 'administrator')
+			  )
+			ORDER BY assignment.assigned_at DESC, assignment.id DESC
+			LIMIT 1
+		)
+		FROM students student
+		WHERE student.id = $1
+	`, studentID).Scan(&curatorID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, mapDatabaseError("get active curator for learning context", err)
+	}
+	if !curatorID.Valid {
+		return nil, nil
+	}
+	value := curatorID.Int64
+	return &value, nil
+}

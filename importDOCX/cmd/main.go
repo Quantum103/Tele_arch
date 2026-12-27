@@ -39,12 +39,12 @@ func main() {
 		}
 	}()
 
-	authClient, err := client.NewAuthClient(cfg.AuthServiceURL, cfg.InternalServiceToken, nil)
+	authClient, err := client.NewAuthClient(cfg.AuthServiceURL, cfg.AuthServiceToken, nil)
 	if err != nil {
 		logger.Error("configure Auth Service client", "error", err)
 		os.Exit(1)
 	}
-	lessonsClient, err := client.NewLessonsClient(cfg.LessonsServiceURL, cfg.InternalServiceToken, nil)
+	lessonsClient, err := client.NewLessonsClient(cfg.LessonsServiceURL, cfg.LessonsServiceToken, nil)
 	if err != nil {
 		logger.Error("configure Lessons Service client", "error", err)
 		os.Exit(1)
@@ -73,6 +73,9 @@ func main() {
 	defer stop()
 	if err := servicehttp.Run(ctx, cfg.HTTPAddr, mux); err != nil {
 		logger.Error("service stopped", "service", serviceName, "error", err)
+		if closeErr := redisClient.Close(); closeErr != nil {
+			logger.Warn("close Redis client after server failure", "error", closeErr)
+		}
 		os.Exit(1)
 	}
 }

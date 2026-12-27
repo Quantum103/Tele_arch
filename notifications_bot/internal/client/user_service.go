@@ -129,14 +129,10 @@ func doInternalJSON(ctx context.Context, httpClient *http.Client, baseURL, token
 	return resp.StatusCode, nil
 }
 
-type staffLookupRequest struct {
-	TelegramUserID int64 `json:"telegram_user_id"`
-}
-
 type staffBindRequest struct {
-	TelegramUserID   int64  `json:"telegram_user_id"`
-	TelegramUsername string `json:"telegram_username"`
-	LinkToken        string `json:"link_token"`
+	TelegramID int64 `json:"telegram_id"`
+	Username string `json:"username"`
+	Token string `json:"token"`
 }
 
 func (c *UserServiceClient) FindByTelegramID(ctx context.Context, telegramID int64) (models.StaffTelegramAccount, error) {
@@ -144,8 +140,7 @@ func (c *UserServiceClient) FindByTelegramID(ctx context.Context, telegramID int
 		return models.StaffTelegramAccount{}, models.ErrInvalidInput
 	}
 	var account models.StaffTelegramAccount
-	_, err := c.doJSON(ctx, http.MethodPost, "/internal/v1/staff/telegram/accounts/lookup",
-		staffLookupRequest{TelegramUserID: telegramID}, &account)
+	_, err := c.doJSON(ctx, http.MethodGet, "/internal/v1/users/staff/telegram/"+strconv.FormatInt(telegramID, 10), nil, &account)
 	return account, err
 }
 
@@ -154,8 +149,8 @@ func (c *UserServiceClient) BindTelegramAccount(ctx context.Context, telegramID 
 		return models.StaffTelegramAccount{}, models.ErrInvalidInput
 	}
 	var account models.StaffTelegramAccount
-	_, err := c.doJSON(ctx, http.MethodPost, "/internal/v1/staff/telegram/accounts/bind",
-		staffBindRequest{TelegramUserID: telegramID, TelegramUsername: username, LinkToken: token}, &account)
+	_, err := c.doJSON(ctx, http.MethodPost, "/internal/v1/users/staff/telegram/bind",
+		staffBindRequest{TelegramID: telegramID, Username: username, Token: token}, &account)
 	return account, err
 }
 
@@ -163,7 +158,7 @@ func (c *UserServiceClient) RestoreNotifications(ctx context.Context, staffID in
 	if staffID <= 0 {
 		return models.ErrInvalidInput
 	}
-	_, err := c.doJSON(ctx, http.MethodPost, "/internal/v1/staff/notifications/restore",
+	_, err := c.doJSON(ctx, http.MethodPost, "/internal/v1/users/staff/"+strconv.FormatInt(staffID, 10)+"/notifications/restore",
 		struct {
 			StaffID int64 `json:"staff_id"`
 		}{StaffID: staffID}, nil)
@@ -177,7 +172,7 @@ func (c *UserServiceClient) GetUnreadMessageReminderInterval(ctx context.Context
 	var result struct {
 		IntervalMinutes int `json:"interval_minutes"`
 	}
-	path := "/internal/v1/staff/notifications/" + strconv.FormatInt(staffID, 10) + "/unread-reminder-interval"
+	path := "/internal/v1/users/staff/" + strconv.FormatInt(staffID, 10) + "/notifications/unread-reminder-interval"
 	_, err := c.doJSON(ctx, http.MethodGet, path, nil, &result)
 	return result.IntervalMinutes, err
 }
@@ -187,7 +182,7 @@ func (c *UserServiceClient) SetUnreadMessageReminderInterval(ctx context.Context
 		return models.ErrInvalidInput
 	}
 	_, err := c.doJSON(ctx, http.MethodPut,
-		"/internal/v1/staff/notifications/"+strconv.FormatInt(staffID, 10)+"/unread-reminder-interval",
+		"/internal/v1/users/staff/"+strconv.FormatInt(staffID, 10)+"/notifications/unread-reminder-interval",
 		struct {
 			IntervalMinutes int `json:"interval_minutes"`
 		}{IntervalMinutes: minutes}, nil)
@@ -199,38 +194,34 @@ func (c *UserServiceClient) ClaimUpdate(ctx context.Context, updateID int64) (st
 		return "", false, false, models.ErrInvalidInput
 	}
 	var result struct {
-		ClaimToken string `json:"claim_token"`
-		Claimed    bool   `json:"claimed"`
-		Processed  bool   `json:"processed"`
+		Token string `json:"token"`
+		Claimed bool `json:"claimed"`
+		Processed bool `json:"processed"`
 	}
-	_, err := c.doJSON(ctx, http.MethodPost, "/internal/v1/telegram/updates/claim", struct {
-		BotID        string `json:"bot_id"`
-		UpdateID     int64  `json:"update_id"`
-		WorkerID     string `json:"worker_id"`
-		LeaseSeconds int    `json:"lease_seconds"`
-	}{BotID: "notifications", UpdateID: updateID, WorkerID: c.workerID, LeaseSeconds: 90}, &result)
-	return result.ClaimToken, result.Claimed, result.Processed, err
+	_, err := c.doJSON(ctx, http.MethodPost, "/internal/v1/users/telegram/update-receipts/claim", struct {
+		BotKey string `json:"bot_key"`
+		UpdateID int64 `json:"update_id"`
+	}{BotKey:"notifications",UpdateID:updateID}, &result)
+	return result.Token,result.Claimed,result.Processed,err
 }
 
 func (c *UserServiceClient) MarkUpdateProcessed(ctx context.Context, updateID int64, token string) error {
-	if updateID <= 0 || token == "" {
-		return models.ErrInvalidInput
-	}
-	_, err := c.doJSON(ctx, http.MethodPost, "/internal/v1/telegram/updates/"+strconv.FormatInt(updateID, 10)+"/complete",
-		struct {
-			ClaimToken string `json:"claim_token"`
-		}{ClaimToken: token}, nil)
+	if updateID <= 0 || token == "" { return models.ErrInvalidInput }
+	_, err := c.doJSON(ctx,http.MethodPost,"/internal/v1/users/telegram/update-receipts/complete",struct {
+		BotKey string `json:"bot_key"`
+		UpdateID int64 `json:"update_id"`
+		Token string `json:"token"`
+	}{BotKey:"notifications",UpdateID:updateID,Token:token},nil)
 	return err
 }
 
 func (c *UserServiceClient) ReleaseUpdateClaim(ctx context.Context, updateID int64, token string) error {
-	if updateID <= 0 || token == "" {
-		return models.ErrInvalidInput
-	}
-	_, err := c.doJSON(ctx, http.MethodPost, "/internal/v1/telegram/updates/"+strconv.FormatInt(updateID, 10)+"/release",
-		struct {
-			ClaimToken string `json:"claim_token"`
-		}{ClaimToken: token}, nil)
+	if updateID <= 0 || token == "" { return models.ErrInvalidInput }
+	_, err := c.doJSON(ctx,http.MethodPost,"/internal/v1/users/telegram/update-receipts/release",struct {
+		BotKey string `json:"bot_key"`
+		UpdateID int64 `json:"update_id"`
+		Token string `json:"token"`
+	}{BotKey:"notifications",UpdateID:updateID,Token:token},nil)
 	return err
 }
 

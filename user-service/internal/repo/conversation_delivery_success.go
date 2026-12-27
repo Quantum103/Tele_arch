@@ -7,10 +7,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (r *ConversationDeliveryRepository) MarkDeliverySent(ctx context.Context, deliveryID int64) error {
+func (r *ConversationDeliveryRepository) MarkDeliverySent(ctx context.Context, deliveryID int64, expectedAttempt ...int) error {
 	if deliveryID <= 0 {
 		return ErrInvalidInput
 	}
+	attempt := 0
+	if len(expectedAttempt) > 0 { attempt = expectedAttempt[0] }
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return mapDatabaseError("начать фиксацию Telegram-доставки", err)
@@ -23,9 +25,9 @@ func (r *ConversationDeliveryRepository) MarkDeliverySent(ctx context.Context, d
 		UPDATE conversation_message_deliveries
 		SET delivery_status = 'sent', sent_at = now(), locked_at = NULL,
 		    last_error_code = NULL, last_error_at = NULL, updated_at = now()
-		WHERE id = $1 AND delivery_status = 'processing'
+		WHERE id = $1 AND delivery_status = 'processing' AND ($2 = 0 OR attempt_count = $2)
 		RETURNING message_id, channel, COALESCE(recipient_staff_id, 0)
-	`, deliveryID).Scan(&messageID, &channel, &recipientStaffID)
+	`, deliveryID, attempt).Scan(&messageID, &channel, &recipientStaffID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrInvalidState
 	}
@@ -66,7 +68,6 @@ func (r *ConversationDeliveryRepository) MarkDeliverySent(ctx context.Context, d
 			ON CONFLICT (message_id, channel) DO UPDATE SET
 			    recipient_staff_id = EXCLUDED.recipient_staff_id,
 			    delivery_status = 'pending',
-			    attempt_count = 0,
 			    next_attempt_at = EXCLUDED.next_attempt_at,
 			    locked_at = NULL,
 			    sent_at = NULL,
@@ -138,7 +139,6 @@ func (r *ConversationDeliveryRepository) MarkDeliverySent(ctx context.Context, d
 			        ), 60))
 			        ELSE reminder.next_attempt_at
 			    END,
-			    attempt_count = 0,
 			    locked_at = NULL,
 			    sent_at = NULL,
 			    last_notified_at = now(),
