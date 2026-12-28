@@ -21,7 +21,7 @@ func (r *CatalogRepository) PublishLessonVersion(ctx context.Context, versionID,
 	var versionNumber int
 	var status string
 	if err := tx.QueryRow(ctx, `
-		SELECT lesson_id, version_number, status FROM lesson_versions WHERE id = $1 FOR UPDATE
+		SELECT lesson_id, version_number, status FROM lessons.lesson_versions WHERE id = $1 FOR UPDATE
 	`, versionID).Scan(&lessonID, &versionNumber, &status); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -35,7 +35,7 @@ func (r *CatalogRepository) PublishLessonVersion(ctx context.Context, versionID,
 		return ErrInvalidState
 	}
 	var lockedLessonID int64
-	if err := tx.QueryRow(ctx, "SELECT id FROM lessons WHERE id = $1 FOR UPDATE", lessonID).Scan(&lockedLessonID); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT id FROM lessons.lessons WHERE id = $1 FOR UPDATE", lessonID).Scan(&lockedLessonID); err != nil {
 		return mapDatabaseError("заблокировать урок для публикации", err)
 	}
 
@@ -44,9 +44,9 @@ func (r *CatalogRepository) PublishLessonVersion(ctx context.Context, versionID,
 		SELECT count(*)::INTEGER,
 		       count(*) FILTER (
 		           WHERE q.answer_type IN ('single_choice', 'multiple_choice')
-		             AND (SELECT count(*) FROM question_options o WHERE o.question_id = q.id) < 2
+		             AND (SELECT count(*) FROM lessons.question_options o WHERE o.question_id = q.id) < 2
 		       )::INTEGER
-		FROM lesson_questions q
+		FROM lessons.lesson_questions q
 		WHERE q.lesson_version_id = $1
 	`, versionID).Scan(&questionCount, &invalidChoiceCount); err != nil {
 		return mapDatabaseError("проверить готовность урока к публикации", err)
@@ -55,13 +55,13 @@ func (r *CatalogRepository) PublishLessonVersion(ctx context.Context, versionID,
 		return ErrInvalidState
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE lesson_versions SET status = 'archived'
+		UPDATE lessons.lesson_versions SET status = 'archived'
 		WHERE lesson_id = $1 AND status = 'published'
 	`, lessonID); err != nil {
 		return mapDatabaseError("архивировать предыдущую опубликованную версию", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE lesson_versions SET status = 'published', published_at = now()
+		UPDATE lessons.lesson_versions SET status = 'published', published_at = now()
 		WHERE id = $1 AND status = 'draft'
 	`, versionID); err != nil {
 		return mapDatabaseError("опубликовать новую версию урока", err)
@@ -71,7 +71,7 @@ func (r *CatalogRepository) PublishLessonVersion(ctx context.Context, versionID,
 	}
 	if publishedByStaffID > 0 {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+			INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 			VALUES ($1, 'lesson_version.publish', 'lesson_version', $2,
 			        jsonb_build_object('lesson_id', $3::bigint, 'version_number', $4::integer, 'status', 'published'))
 		`, publishedByStaffID, versionID, lessonID, versionNumber); err != nil {
@@ -89,9 +89,9 @@ func (r *CatalogRepository) PublishLessonVersion(ctx context.Context, versionID,
 func enqueueLessonVersionBibleChapters(ctx context.Context, tx pgx.Tx, versionID int64) error {
 	rows, err := tx.Query(ctx, `
 		SELECT DISTINCT bp.book_name, bp.chapter, COALESCE(bp.translation_name, '')
-		FROM lesson_questions q
-		JOIN question_bible_passages qbp ON qbp.question_id = q.id
-		JOIN bible_passages bp ON bp.id = qbp.passage_id
+		FROM lessons.lesson_questions q
+		JOIN lessons.question_bible_passages qbp ON qbp.question_id = q.id
+		JOIN lessons.bible_passages bp ON bp.id = qbp.passage_id
 		WHERE q.lesson_version_id = $1
 		ORDER BY bp.book_name, bp.chapter
 	`, versionID)
@@ -133,7 +133,7 @@ func enqueueLessonVersionBibleChapters(ctx context.Context, tx pgx.Tx, versionID
 
 	for _, key := range keys {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO bible_chapter_telegraph_jobs (translation_code, book_id, chapter_number)
+			INSERT INTO lessons.bible_chapter_telegraph_jobs (translation_code, book_id, chapter_number)
 			VALUES ('synodal', $1, $2)
 			ON CONFLICT (translation_code, book_id, chapter_number) DO UPDATE
 			SET status = 'queued',
@@ -164,7 +164,7 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var slug, courseStatus string
-	if err := tx.QueryRow(ctx, "SELECT slug, status FROM courses WHERE id = $1 FOR UPDATE", courseID).Scan(&slug, &courseStatus); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT slug, status FROM lessons.courses WHERE id = $1 FOR UPDATE", courseID).Scan(&slug, &courseStatus); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -178,11 +178,11 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 	// Locking the course row serializes this operation with lesson creation.
 	rows, err := tx.Query(ctx, `
 		SELECT l.id, lv.id, lv.version_number
-		FROM course_lessons cl
-		JOIN lessons l ON l.id = cl.lesson_id
+		FROM lessons.course_lessons cl
+		JOIN lessons.lessons l ON l.id = cl.lesson_id
 		JOIN LATERAL (
 			SELECT id, version_number, status
-			FROM lesson_versions
+			FROM lessons.lesson_versions
 			WHERE lesson_id = l.id
 			ORDER BY version_number DESC, id DESC
 			LIMIT 1
@@ -217,7 +217,7 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 	for _, draft := range drafts {
 		var lockedStatus string
 		if err := tx.QueryRow(ctx, `
-			SELECT status FROM lesson_versions WHERE id = $1 AND lesson_id = $2 FOR UPDATE
+			SELECT status FROM lessons.lesson_versions WHERE id = $1 AND lesson_id = $2 FOR UPDATE
 		`, draft.versionID, draft.lessonID).Scan(&lockedStatus); err != nil {
 			return mapDatabaseError("заблокировать черновую версию урока", err)
 		}
@@ -225,7 +225,7 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 			continue
 		}
 		var lockedLessonID int64
-		if err := tx.QueryRow(ctx, "SELECT id FROM lessons WHERE id = $1 FOR UPDATE", draft.lessonID).Scan(&lockedLessonID); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT id FROM lessons.lessons WHERE id = $1 FOR UPDATE", draft.lessonID).Scan(&lockedLessonID); err != nil {
 			return mapDatabaseError("заблокировать урок для публикации в составе курса", err)
 		}
 
@@ -234,9 +234,9 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 			SELECT count(*)::INTEGER,
 			       count(*) FILTER (
 			           WHERE q.answer_type IN ('single_choice', 'multiple_choice')
-			             AND (SELECT count(*) FROM question_options o WHERE o.question_id = q.id) < 2
+			             AND (SELECT count(*) FROM lessons.question_options o WHERE o.question_id = q.id) < 2
 			       )::INTEGER
-			FROM lesson_questions q
+			FROM lessons.lesson_questions q
 			WHERE q.lesson_version_id = $1
 		`, draft.versionID).Scan(&questionCount, &invalidChoiceCount); err != nil {
 			return mapDatabaseError("проверить готовность чернового урока", err)
@@ -246,13 +246,13 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 		}
 
 		if _, err := tx.Exec(ctx, `
-			UPDATE lesson_versions SET status = 'archived'
+			UPDATE lessons.lesson_versions SET status = 'archived'
 			WHERE lesson_id = $1 AND status = 'published'
 		`, draft.lessonID); err != nil {
 			return mapDatabaseError("архивировать предыдущую версию урока", err)
 		}
 		if _, err := tx.Exec(ctx, `
-			UPDATE lesson_versions SET status = 'published', published_at = now()
+			UPDATE lessons.lesson_versions SET status = 'published', published_at = now()
 			WHERE id = $1 AND status = 'draft'
 		`, draft.versionID); err != nil {
 			return mapDatabaseError("опубликовать черновик урока", err)
@@ -262,7 +262,7 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 		}
 		if publishedByStaffID > 0 {
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+				INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 				VALUES ($1, 'lesson_version.publish', 'lesson_version', $2,
 				        jsonb_build_object('lesson_id', $3::bigint, 'version_number', $4::integer,
 				                           'status', 'published', 'published_with_course', $5::bigint))
@@ -277,8 +277,8 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1
-			FROM course_lessons cl
-			JOIN lesson_versions lv ON lv.lesson_id = cl.lesson_id AND lv.status = 'published'
+			FROM lessons.course_lessons cl
+			JOIN lessons.lesson_versions lv ON lv.lesson_id = cl.lesson_id AND lv.status = 'published'
 			WHERE cl.course_id = $1
 		)
 	`, courseID).Scan(&hasPublishedLesson); err != nil {
@@ -290,13 +290,13 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 
 	if courseStatus == "draft" {
 		if _, err := tx.Exec(ctx, `
-			UPDATE courses SET status = 'published', published_at = now(), updated_at = now()
+			UPDATE lessons.courses SET status = 'published', published_at = now(), updated_at = now()
 			WHERE id = $1 AND status = 'draft'
 		`, courseID); err != nil {
 			return mapDatabaseError("опубликовать курс", err)
 		}
 	} else if publishedDraftCount > 0 {
-		if _, err := tx.Exec(ctx, "UPDATE courses SET updated_at = now() WHERE id = $1", courseID); err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE lessons.courses SET updated_at = now() WHERE id = $1", courseID); err != nil {
 			return mapDatabaseError("обновить дату изменения расширенного курса", err)
 		}
 	}
@@ -307,7 +307,7 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 			action = "course.extend"
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+			INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 			VALUES ($1, $2, 'course', $3,
 			        jsonb_build_object('slug', $4::text, 'status', 'published',
 			                           'published_lesson_count', $5::integer))
