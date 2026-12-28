@@ -8,6 +8,8 @@ import (
  "os"
  "os/signal"
  "syscall"
+ "sync"
+ "strings"
  "time"
  _ "time/tzdata"
 
@@ -64,15 +66,38 @@ func run()error{
   bibletext.NewGetBibleClient(externalBibleClient),logger,
  )
 
+ readinessChecker:=database.NewReadinessChecker(runtimePool)
  handler,err:=handlers.NewHandler(handlers.Dependencies{
   Auth:authClient,Users:userClient,Catalog:catalogService,Authoring:authoringService,
   CourseLearning:curatorLearningService,Dashboard:dashboardService,
   Cabinet:cabinetService,Learning:learningService,Bible:bibleService,
   PublicOrigin:cfg.PublicOrigin,InternalServiceTokens:cfg.InternalServiceTokens,
-  Logger:logger,Database:database.NewReadinessChecker(runtimePool),Notifications:notificationClient,
+  Logger:logger,Database:readinessChecker,Notifications:notificationClient,
  })
  if err!=nil{return fmt.Errorf("build Lessons HTTP API: %w",err)}
+ workerCtx,workerCancel:=context.WithCancel(ctx)
+ var workerWG sync.WaitGroup
+ if strings.TrimSpace(cfg.TelegraphAccessToken)!="" {
+  telegraphClient,clientErr:=service.NewTelegraphAPIClient(cfg.TelegraphAccessToken,cfg.TelegraphAuthorName,&http.Client{Timeout:20*time.Second})
+  if clientErr!=nil { workerCancel(); return fmt.Errorf("configure Telegraph publisher: %w",clientErr) }
+  telegraphWorker,workerErr:=service.NewTelegraphPublishingWorker(bibleRepo,telegraphClient,logger)
+  if workerErr!=nil { workerCancel(); return fmt.Errorf("configure Telegraph worker: %w",workerErr) }
+  for workerIndex:=0;workerIndex<2;workerIndex++ {
+   workerWG.Add(1)
+   go func(index int) {
+    defer workerWG.Done()
+    if err:=telegraphWorker.Run(workerCtx,readinessChecker.CheckReady);err!=nil&&workerCtx.Err()==nil {
+     logger.Error("Telegraph publishing worker stopped","worker",index,"error",err)
+    }
+   }(workerIndex+1)
+  }
+  logger.Info("Telegraph publishing workers enabled","workers",2)
+ } else {
+  logger.Info("Telegraph publishing workers disabled","reason","LESSONS_TELEGRAPH_ACCESS_TOKEN is not configured")
+ }
  logger.Info("Lessons Service listening","address",cfg.HTTPAddr)
- if err:=servicehttp.Run(ctx,cfg.HTTPAddr,middleware.SecurityHeaders(handler));err!=nil{return err}
- return nil
+ runErr:=servicehttp.Run(ctx,cfg.HTTPAddr,middleware.SecurityHeaders(handler))
+ workerCancel()
+ workerWG.Wait()
+ return runErr
 }
