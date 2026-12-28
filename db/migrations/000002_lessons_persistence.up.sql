@@ -951,12 +951,12 @@ CREATE POLICY lessons_student_answers_student_scope ON lessons.student_answers
     FOR ALL TO lessons_runtime
     USING (EXISTS (
         SELECT 1 FROM lessons.lesson_enrollments enrollment
-         WHERE enrollment.id = enrollment_id
+         WHERE enrollment.id = lessons.student_answers.enrollment_id
            AND enrollment.student_id = lessons.current_student_id()
     ))
     WITH CHECK (EXISTS (
         SELECT 1 FROM lessons.lesson_enrollments enrollment
-         WHERE enrollment.id = enrollment_id
+         WHERE enrollment.id = lessons.student_answers.enrollment_id
            AND enrollment.student_id = lessons.current_student_id()
     ));
 
@@ -987,12 +987,12 @@ CREATE POLICY lessons_answer_attempts_student_scope ON lessons.answer_attempts
     FOR ALL TO lessons_runtime
     USING (EXISTS (
         SELECT 1 FROM lessons.lesson_enrollments enrollment
-         WHERE enrollment.id = enrollment_id
+         WHERE enrollment.id = lessons.student_answers.enrollment_id
            AND enrollment.student_id = lessons.current_student_id()
     ))
     WITH CHECK (EXISTS (
         SELECT 1 FROM lessons.lesson_enrollments enrollment
-         WHERE enrollment.id = enrollment_id
+         WHERE enrollment.id = lessons.student_answers.enrollment_id
            AND enrollment.student_id = lessons.current_student_id()
     ));
 
