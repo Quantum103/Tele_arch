@@ -209,21 +209,31 @@ func TestLessonsRuntimeRLSIsolation(t *testing.T) {
 		t.Fatalf("signed context leaked from transaction: %q", leaked)
 	}
 
-	// A token with a valid payload but modified HMAC bytes must be rejected.
-	tokenParts := strings.SplitN(token, ".", 2)
-	if len(tokenParts) != 2 {
-		t.Fatalf("signed context token has invalid shape")
-	}
-	signature, err := base64.RawURLEncoding.DecodeString(tokenParts[1])
-	if err != nil || len(signature) == 0 {
-		t.Fatalf("decode signed context signature: %v", err)
-	}
-	signature[0] ^= 0xff
-	invalidSignatureToken := tokenParts[0] + "." + base64.RawURLEncoding.EncodeToString(signature)
+	// Create a token bound to the current transaction/backend, then corrupt
+	// only the HMAC bytes so the verifier reaches and rejects signature validation.
 	invalidTx, err := runtimePool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin invalid-signature transaction: %v", err)
 	}
+	var invalidTxID int64
+	var invalidBackendPID int32
+	if err := invalidTx.QueryRow(ctx, `SELECT txid_current(), pg_backend_pid()`).Scan(&invalidTxID, &invalidBackendPID); err != nil {
+		_ = invalidTx.Rollback(ctx)
+		t.Fatalf("read invalid-signature transaction binding: %v", err)
+	}
+	validForInvalidTx := signStudentContext(t, key, keyID, studentA, invalidTxID, invalidBackendPID)
+	tokenParts := strings.SplitN(validForInvalidTx, ".", 2)
+	if len(tokenParts) != 2 {
+		_ = invalidTx.Rollback(ctx)
+		t.Fatalf("signed context token has invalid shape")
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(tokenParts[1])
+	if err != nil || len(signature) == 0 {
+		_ = invalidTx.Rollback(ctx)
+		t.Fatalf("decode signed context signature: %v", err)
+	}
+	signature[0] ^= 0xff
+	invalidSignatureToken := tokenParts[0] + "." + base64.RawURLEncoding.EncodeToString(signature)
 	if _, err := invalidTx.Exec(ctx, `SELECT set_config('app.rls_context', $1, true)`, invalidSignatureToken); err != nil {
 		_ = invalidTx.Rollback(ctx)
 		t.Fatalf("set invalid-signature token: %v", err)
