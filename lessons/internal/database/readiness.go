@@ -58,8 +58,8 @@ func (r *ReadinessChecker) CheckReady(ctx context.Context) error {
 	var lessonsContextFunction, platformContextFunction, platformVerifierFunction bool
 	err := r.pool.QueryRow(ctx, `
 		SELECT current_user,
-		       role.rolbypassrls,
-		       role.rolsuper,
+		       r.rolbypassrls,
+		       r.rolsuper,
 		       pg_catalog.has_schema_privilege(current_user, 'lessons', 'USAGE'),
 		       pg_catalog.to_regprocedure('lessons.current_student_id()') IS NOT NULL
 		         AND pg_catalog.has_function_privilege(current_user, 'lessons.current_student_id()', 'EXECUTE'),
@@ -67,8 +67,8 @@ func (r *ReadinessChecker) CheckReady(ctx context.Context) error {
 		         AND pg_catalog.has_function_privilege(current_user, 'platform.current_rls_context(text,text,text,text,text)', 'EXECUTE'),
 		       pg_catalog.to_regprocedure('platform.verify_rls_context(text,text,text,text,text,text)') IS NOT NULL
 		         AND pg_catalog.has_function_privilege(current_user, 'platform.verify_rls_context(text,text,text,text,text,text)', 'EXECUTE')
-		FROM pg_catalog.pg_roles AS role
-		WHERE role.rolname = current_user
+		FROM pg_catalog.pg_roles AS r
+		WHERE r.rolname = current_user
 	`).Scan(&currentRole, &bypassRLS, &superuser, &schemaUsage,
 		&lessonsContextFunction, &platformContextFunction, &platformVerifierFunction)
 	if err != nil {
