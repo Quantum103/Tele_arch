@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Quantum103/Tele_arch/lessons/internal/bibletext"
 	"github.com/Quantum103/Tele_arch/lessons/internal/domain"
 )
 
@@ -32,17 +33,23 @@ type telegraphChapterPublisher interface {
 	CreateChapterPage(context.Context, string, []string) (string, error)
 }
 
+type telegraphChapterLoader interface {
+	GetChapter(context.Context, int, int) (bibletext.Chapter, error)
+}
+
 // TelegraphPublishingWorker consumes the durable Lessons-owned queue. Jobs are
 // claimed with a database lease; external HTTP work happens after the claim
 // transaction commits. The worker never accesses User/Auth tables.
 type TelegraphPublishingWorker struct {
 	store     telegraphChapterStore
+	loader    telegraphChapterLoader
 	publisher telegraphChapterPublisher
 	logger    *slog.Logger
 }
 
 func NewTelegraphPublishingWorker(
 	store telegraphChapterStore,
+	loader telegraphChapterLoader,
 	publisher telegraphChapterPublisher,
 	logger *slog.Logger,
 ) (*TelegraphPublishingWorker, error) {
