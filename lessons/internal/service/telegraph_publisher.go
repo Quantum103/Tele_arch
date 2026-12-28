@@ -19,6 +19,7 @@ type TelegraphAPIClient struct {
 	accessToken string
 	authorName  string
 	httpClient  *http.Client
+	endpoint    string
 }
 
 type telegraphNode struct {
@@ -50,6 +51,7 @@ func NewTelegraphAPIClient(accessToken, authorName string, client *http.Client) 
 		accessToken: accessToken,
 		authorName:  strings.TrimSpace(authorName),
 		httpClient:  client,
+		endpoint:    telegraphCreatePageURL,
 	}, nil
 }
 
@@ -89,7 +91,7 @@ func (c *TelegraphAPIClient) CreateChapterPage(ctx context.Context, chapterTitle
 		form.Set("author_name", c.authorName)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, telegraphCreatePageURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", fmt.Errorf("create Telegraph API request: %w", err)
 	}
