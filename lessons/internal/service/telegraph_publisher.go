@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -138,7 +137,3 @@ func (c *TelegraphAPIClient) CreateChapterPage(ctx context.Context, chapterTitle
 	}
 	return pageURL.String(), nil
 }
-
-// compile-time guard: the form body must not accidentally contain the raw token
-// outside the request body managed by net/http.
-var _ = bytes.MinRead
