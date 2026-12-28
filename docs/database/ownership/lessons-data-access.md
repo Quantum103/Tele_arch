@@ -88,7 +88,7 @@ CRUD обозначает операции, найденные в исходно
 | course_categories | ✓ | ✓ | — | — | CreateCourseCategory, ListCourseCategoriesForStaff, ListPublishedCourseCategories — course_authoring.go, catalog.go |
 | courses | ✓ | ✓ | ✓ | — | CreateDraftCourse, catalog getters/lists, PublishCourse — course_authoring.go, catalog.go, lesson_publication.go |
 | course_lessons | ✓ | ✓ | — | — | CreateDraftLesson; catalog/publication/snapshot/curator reads — lesson_authoring.go, catalog.go, course_enrollment.go |
-| lessons | ✓ | ✓ | ✓* | — | CreateDraftLesson, CreateDraftRevision, revision/publication locks and metadata operations — lesson_authoring.go, lesson_publication.go |
+| lessons | ✓ | ✓ | — | — | CreateDraftLesson, CreateDraftRevision and publication/revision locks — lesson_authoring.go, lesson_publication.go |
 | lesson_versions | ✓ | ✓ | ✓ | — | CreateDraftLesson, UpdateDraftLessonVersion, CreateDraftRevision, PublishLessonVersion, PublishCourse |
 | lesson_questions | ✓ | ✓ | ✓ | — | CreateQuestionWithMaterials, UpdateQuestionWithMaterials, CreateDraftRevision, content reads |
 | question_options | ✓ | ✓ | — | ✓ | question create/update replaces collection; revision copy; reads |
@@ -258,7 +258,7 @@ After lesson completion commits, Lessons calls User Service with idempotency key
 
 Role creation is in [10-create-roles.sh](https://github.com/Quantum103/Tele_arch/blob/audit/database-lessons-ownership/deploy/postgres/init/10-create-roles.sh#L1-L33). Credentials are generated as unique secret files and DSNs, mounted read-only and loaded through env/_FILE configuration: [init-secrets.sh](https://github.com/Quantum103/Tele_arch/blob/audit/database-lessons-ownership/deploy/db-secrets/init-secrets.sh#L1-L58), [config.go](https://github.com/Quantum103/Tele_arch/blob/audit/database-lessons-ownership/lessons/internal/config/config.go#L20-L78).
 
-OpenPool verifies current_user, rolbypassrls and rolsuper against the expected identity at startup: [postgres.go](https://github.com/Quantum103/Tele_arch/blob/audit/database-lessons-ownership/lessons/internal/database/postgres.go#L10-L38). This checks role identity, not object-level grants or RLS policy correctness.
+OpenPool verifies current_user, rolbypassrls and rolsuper against the expected identity at startup: [postgres.go](https://github.com/Quantum103/Tele_arch/blob/audit/database-lessons-ownership/lessons/internal/database/postgres.go#L10-L38). This checks role identity, not object-level grants or RLS policy correctness. The bootstrap script grants database/schema creation privileges to tele_arch_migrator, but does not assign table-level application grants to lessons_runtime or lessons_system; provisioning of their object privileges remains an explicit prerequisite.
 
 ### 8.2. RLS context propagation
 
