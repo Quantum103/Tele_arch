@@ -77,7 +77,7 @@ func (r *BibleChapterRepository) SaveChapter(ctx context.Context, input domain.B
 	}
 
 	const query = `
-		INSERT INTO lessons.bible_chapters (
+		INSERT INTO lessons.bible_chapters AS existing (
 			translation_code, book_id, book_name, chapter_number, verses,
 			source_provider, source_version, source_copyright, content_sha256, fetched_at
 		)
@@ -93,13 +93,13 @@ func (r *BibleChapterRepository) SaveChapter(ctx context.Context, input domain.B
 			fetched_at = EXCLUDED.fetched_at,
 			updated_at = now()
 		WHERE (
-			bible_chapters.book_name,
-			bible_chapters.verses,
-			bible_chapters.source_provider,
-			bible_chapters.source_version,
-			bible_chapters.source_copyright,
-			bible_chapters.content_sha256,
-			bible_chapters.fetched_at
+			existing.book_name,
+			existing.verses,
+			existing.source_provider,
+			existing.source_version,
+			existing.source_copyright,
+			existing.content_sha256,
+			existing.fetched_at
 		) IS DISTINCT FROM (
 			EXCLUDED.book_name,
 			EXCLUDED.verses,
@@ -235,7 +235,7 @@ func (r *BibleChapterRepository) EnqueueTelegraphChapter(
 		return err
 	}
 	_, err = r.pool.Exec(ctx, `
-		INSERT INTO lessons.bible_chapter_telegraph_jobs (translation_code, book_id, chapter_number)
+		INSERT INTO lessons.bible_chapter_telegraph_jobs AS existing (translation_code, book_id, chapter_number)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (translation_code, book_id, chapter_number) DO UPDATE
 		SET status = 'queued',
@@ -246,7 +246,7 @@ func (r *BibleChapterRepository) EnqueueTelegraphChapter(
 		    last_error = NULL,
 		    completed_at = NULL,
 		    updated_at = now()
-		WHERE bible_chapter_telegraph_jobs.status IN ('completed', 'failed')
+		WHERE existing.status IN ('completed', 'failed')
 	`, translationCode, bookID, chapterNumber)
 	if err != nil {
 		return mapDatabaseError("поставить главу в очередь подготовки Telegraph", err)
