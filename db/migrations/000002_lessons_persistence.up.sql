@@ -200,6 +200,8 @@ CREATE TABLE lessons.course_enrollments (
     completed_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT lessons_course_enrollments_curator_snapshot_check
+        CHECK (mode <> 'curator' OR curator_staff_id IS NOT NULL),
     CONSTRAINT lessons_course_enrollments_status_check
         CHECK (status IN ('in_progress', 'awaiting_curator', 'paused', 'completed', 'cancelled', 'superseded')),
     CONSTRAINT lessons_course_enrollments_completed_check
