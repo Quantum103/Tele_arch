@@ -21,8 +21,8 @@ func NewEnrollmentRepository(pool *pgxpool.Pool) *EnrollmentRepository {
 
 // NewEnrollmentRepositoryWithPools uses the runtime role for student-owned work;
 // unmarked operations remain on the deny-by-default runtime pool.
-func NewEnrollmentRepositoryWithPools(studentPool, systemPool *pgxpool.Pool) *EnrollmentRepository {
-	return &EnrollmentRepository{pool: newScopedPoolWithPools(studentPool, systemPool)}
+func NewEnrollmentRepositoryWithPools(studentPool, systemPool *pgxpool.Pool, issuers ...StudentRLSContextIssuer) *EnrollmentRepository {
+	return &EnrollmentRepository{pool: newScopedPoolWithPools(studentPool, systemPool, issuers...)}
 }
 func (r *EnrollmentRepository) SetCompletionNotifier(notifier LessonCompletionNotifier) { r.notifier = notifier }
 func (r *EnrollmentRepository) notifyLessonCompleted(ctx context.Context, studentID, enrollmentID int64) error {
