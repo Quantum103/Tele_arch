@@ -3,8 +3,12 @@ package handlers
 import (
 	"net/http"
 	"strconv"
+	"context"
+	"strings"
 
 	"github.com/Quantum103/Tele_arch/lessons/internal/domain"
+	"github.com/Quantum103/Tele_arch/lessons/internal/clients"
+	"github.com/Quantum103/Tele_arch/shared/pkg/rlscontext"
 )
 
 // internalCompatibilityRoutes exposes the service-to-service DTO contract used by
@@ -70,21 +74,42 @@ func (h *handlers) internalCompatibilityRoutes() http.Handler {
 		writeJSON(w, http.StatusOK, item)
 	})
 
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/learning/enrollments", h.internalBotStartLesson)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/progress", h.internalBotProgress)
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/questions/{questionID}/open", h.internalBotOpenQuestion)
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/navigate", h.internalBotNavigate)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/current-question", h.internalBotOpenCurrentQuestion)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/learning/current-question", h.internalBotCurrentQuestion)
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/answers", h.internalBotSubmitAnswer)
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/complete", h.internalBotCompleteLesson)
+	mux.Handle("POST /internal/v1/students/{studentID}/learning/enrollments",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotStartLesson)))
+	mux.Handle("GET /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/progress",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotProgress)))
+	mux.Handle("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/questions/{questionID}/open",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotOpenQuestion)))
+	mux.Handle("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/navigate",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotNavigate)))
+	mux.Handle("GET /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/current-question",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotOpenCurrentQuestion)))
+	mux.Handle("GET /internal/v1/students/{studentID}/learning/current-question",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotCurrentQuestion)))
+	mux.Handle("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/answers",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotSubmitAnswer)))
+	mux.Handle("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/complete",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotCompleteLesson)))
 
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/course-enrollments", h.internalBotStartCourse)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/course-enrollments/active", h.internalBotActiveCourse)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/course-enrollments/{runID}/lessons", h.internalBotCourseLessons)
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/course-enrollments/{runID}/lessons/{lessonID}/start", h.internalBotStartCourseLesson)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/learning/cabinet", h.internalBotStudentCabinet)
+	mux.Handle("POST /internal/v1/students/{studentID}/course-enrollments",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotStartCourse)))
+	mux.Handle("GET /internal/v1/students/{studentID}/course-enrollments/active",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotActiveCourse)))
+	mux.Handle("GET /internal/v1/students/{studentID}/course-enrollments/{runID}/lessons",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotCourseLessons)))
+	mux.Handle("POST /internal/v1/students/{studentID}/course-enrollments/{runID}/lessons/{lessonID}/start",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotStartCourseLesson)))
+	mux.Handle("GET /internal/v1/students/{studentID}/learning/cabinet",h.requireStudentDatabaseContext(http.HandlerFunc(h.internalBotStudentCabinet)))
 	return mux
+}
+
+
+func (h *handlers) requireStudentDatabaseContext(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		studentID, ok := parsePositiveID(w, r.PathValue("studentID"))
+		if !ok {
+			return
+		}
+		student, err := h.users.GetByID(r.Context(), studentID)
+		if err != nil || student.ID != studentID || student.AccountStatus != "active" {
+			writeJSON(w, http.StatusUnauthorized, apiErrorResponse{Error: "student_identity_unavailable"})
+			return
+		}
+		if strings.TrimSpace(student.RLSContextToken) == "" {
+			writeJSON(w, http.StatusServiceUnavailable, apiErrorResponse{Error: "student_database_context_unavailable"})
+			return
+		}
+		ctx := rlscontext.WithToken(r.Context(), student.RLSContextToken)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 func (h *handlers) internalBotStartLesson(w http.ResponseWriter, r *http.Request) {
