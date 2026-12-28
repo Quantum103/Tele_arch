@@ -1001,11 +1001,21 @@ GRANT EXECUTE ON FUNCTION lessons.current_student_id() TO lessons_runtime;
 
 GRANT SELECT ON
     lessons.course_categories, lessons.courses, lessons.course_lessons,
-    lessons.lessons, lessons.lesson_versions, lessons.lesson_questions,
-    lessons.question_options, lessons.question_criteria, lessons.question_common_mistakes,
+    lessons.lessons, lessons.lesson_versions,
     lessons.bible_passages, lessons.question_bible_passages,
     lessons.bible_chapters, lessons.bible_chapter_telegraph_links
 TO lessons_runtime;
+
+-- Runtime may render the prompt and choices, but must never read answer keys,
+-- scoring criteria, expected explanations, or curator-only common mistakes.
+REVOKE SELECT ON
+    lessons.lesson_questions, lessons.question_options,
+    lessons.question_criteria, lessons.question_common_mistakes
+FROM lessons_runtime;
+GRANT SELECT (id, lesson_version_id, question_number, prompt, answer_type, note, created_at, updated_at)
+    ON lessons.lesson_questions TO lessons_runtime;
+GRANT SELECT (id, question_id, option_key, option_text, sort_order)
+    ON lessons.question_options TO lessons_runtime;
 
 GRANT SELECT, INSERT, UPDATE ON
     lessons.course_enrollments, lessons.lesson_enrollments, lessons.student_answers
