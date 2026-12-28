@@ -3,7 +3,8 @@
 **Status:** implementation branch; review and real PostgreSQL verification required.  
 **Migration:** `000002_lessons_persistence.up.sql`  
 **Dependency:** Platform security foundation migration `000001`  
-**Base SHA:** `a6b5baee526fe721c8d5fd651b4bfbb5a2da3ac2`  
+**Initial branch base SHA:** `a6b5baee526fe721c8d5fd651b4bfbb5a2da3ac2`  
+**Synchronized target HEAD before PR:** `ed31df183dd797205951989cb48af4c1bfe7b19d`  
 **Branch:** `implementation/postgresql-lessons`
 
 ## 1. Ownership boundary
