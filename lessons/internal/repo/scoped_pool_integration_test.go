@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Quantum103/Tele_arch/lessons/internal/rlscontext"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -60,8 +59,10 @@ func TestSignedRLSContextDoesNotLeakAcrossPooledTransactions(t *testing.T) {
 		}
 	}
 
-	const signedToken = "user-signed-token-placeholder"
-	studentCtx := withStudentRLS(rlscontext.WithToken(ctx, signedToken), 701)
+	const signedToken = "trusted-issuer-token-placeholder"
+	issuer := &testStudentRLSContextIssuer{token: signedToken}
+	scoped = newScopedPoolWithPools(pool, pool, issuer)
+	studentCtx := withStudentRLS(ctx, 701)
 	tx, err := scoped.begin(studentCtx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin signed student transaction: %v", err)
@@ -78,6 +79,10 @@ func TestSignedRLSContextDoesNotLeakAcrossPooledTransactions(t *testing.T) {
 	if token != signedToken {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("signed context not set transaction-locally: got %q", token)
+	}
+	if issuer.studentID != 701 || issuer.transactionID <= 0 || issuer.backendPID != backendPID {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("issuer did not receive transaction-bound student claims: %+v", issuer)
 	}
 	if unsignedStudent != "" || unsignedTelegram != "" {
 		_ = tx.Rollback(ctx)
@@ -96,4 +101,23 @@ func TestSignedRLSContextDoesNotLeakAcrossPooledTransactions(t *testing.T) {
 		t.Fatalf("rollback signed student transaction: %v", err)
 	}
 	assertCleared("after rollback")
+}
+
+
+type testStudentRLSContextIssuer struct {
+	token         string
+	studentID     int64
+	transactionID int64
+	backendPID    int32
+}
+
+func (i *testStudentRLSContextIssuer) IssueStudentContext(
+	_ context.Context,
+	studentID, transactionID int64,
+	backendPID int32,
+) (string, error) {
+	i.studentID = studentID
+	i.transactionID = transactionID
+	i.backendPID = backendPID
+	return i.token, nil
 }
