@@ -165,8 +165,15 @@ func(h *handlers)ready(w http.ResponseWriter,r *http.Request){
 		writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"not_ready"})
 		return
 	}
-	if err:=h.database.Ping(ctx);err!=nil {
-		writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"not_ready"})
+	var databaseErr error
+	if checker, ok := h.database.(interface{ CheckReady(context.Context) error }); ok {
+		databaseErr = checker.CheckReady(ctx)
+	} else {
+		databaseErr = h.database.Ping(ctx)
+	}
+	if databaseErr != nil {
+		h.logger.Error("Lessons database readiness failed", "error", databaseErr)
+		writeJSON(w,http.StatusServiceUnavailable,map[string]string{"status":"database_not_ready"})
 		return
 	}
 	if err:=h.auth.CheckReady(ctx);err!=nil {
