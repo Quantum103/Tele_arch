@@ -52,7 +52,7 @@ func NewTelegraphPublishingWorker(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &TelegraphPublishingWorker{store: store, publisher: publisher, logger: logger}, nil
+	return &TelegraphPublishingWorker{store: store, loader: loader, publisher: publisher, logger: logger}, nil
 }
 
 // Run waits for database readiness, performs an idempotent backfill of all
@@ -60,7 +60,7 @@ func NewTelegraphPublishingWorker(
 // is cancelled. It is safe to run two instances; the repository limits active
 // claims to two and uses FOR UPDATE SKIP LOCKED.
 func (w *TelegraphPublishingWorker) Run(ctx context.Context, ready func(context.Context) error) error {
-	if w == nil || w.store == nil || w.publisher == nil {
+	if w == nil || w.store == nil || w.loader == nil || w.publisher == nil {
 		return fmt.Errorf("Telegraph worker is not configured")
 	}
 
@@ -128,7 +128,11 @@ func (w *TelegraphPublishingWorker) Run(ctx context.Context, ready func(context.
 }
 
 func (w *TelegraphPublishingWorker) process(ctx context.Context, job domain.TelegraphChapterJob) error {
-	chapter, err := w.store.GetChapter(ctx, job.TranslationCode, job.BookID, job.ChapterNumber)
+	// Populate and validate the Bible cache before reading the immutable snapshot.
+ if _, err := w.loader.GetChapter(ctx, job.BookID, job.ChapterNumber); err != nil {
+  return fmt.Errorf("load Bible chapter from approved sources: %w", err)
+ }
+ chapter, err := w.store.GetChapter(ctx, job.TranslationCode, job.BookID, job.ChapterNumber)
 	if err != nil {
 		return fmt.Errorf("load Bible chapter from Lessons cache: %w", err)
 	}
