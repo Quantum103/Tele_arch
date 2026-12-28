@@ -16,7 +16,7 @@ import (
  "github.com/Quantum103/Tele_arch/lessons/internal/domain"
  "github.com/Quantum103/Tele_arch/lessons/internal/bibletext"
  "github.com/Quantum103/Tele_arch/shared/pkg/servicehttp"
-	"github.com/Quantum103/Tele_arch/shared/pkg/rlscontext"
+	"github.com/Quantum103/Tele_arch/lessons/internal/rlscontext"
 )
 
 const maxStaffLoginBodyBytes int64 = 16 << 10
