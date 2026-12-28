@@ -57,10 +57,10 @@ func (r *CourseEnrollmentRepository) getProgress(
 		       ce.completed_at, ce.created_at, ce.updated_at,
 		       count(cel.lesson_id)::INTEGER,
 		       count(cel.lesson_id) FILTER (WHERE le.status = 'completed')::INTEGER
-		FROM course_enrollments ce
-		JOIN courses c ON c.id = ce.course_id
-		LEFT JOIN course_enrollment_lessons cel ON cel.course_enrollment_id = ce.id
-		LEFT JOIN lesson_enrollments le
+		FROM lessons.course_enrollments ce
+		JOIN lessons.courses c ON c.id = ce.course_id
+		LEFT JOIN lessons.course_enrollment_lessons cel ON cel.course_enrollment_id = ce.id
+		LEFT JOIN lessons.lesson_enrollments le
 		  ON le.course_enrollment_id = ce.id
 		 AND le.lesson_id = cel.lesson_id
 		 AND le.lesson_version_id = cel.lesson_version_id
@@ -123,12 +123,12 @@ func (r *CourseEnrollmentRepository) GetLessonForRun(
 	err := r.pool.QueryRow(ctx, `
 		SELECT c.id, c.title, cel.position, l.id, lv.id, lv.version_number,
 		       lv.title, lv.description, lv.published_at,
-		       (SELECT count(*)::INTEGER FROM lesson_questions q WHERE q.lesson_version_id = lv.id)
-		FROM course_enrollments ce
-		JOIN courses c ON c.id = ce.course_id
-		JOIN course_enrollment_lessons cel ON cel.course_enrollment_id = ce.id
-		JOIN lessons l ON l.id = cel.lesson_id
-		JOIN lesson_versions lv ON lv.id = cel.lesson_version_id AND lv.lesson_id = l.id
+		       (SELECT count(*)::INTEGER FROM lessons.lesson_questions q WHERE q.lesson_version_id = lv.id)
+		FROM lessons.course_enrollments ce
+		JOIN lessons.courses c ON c.id = ce.course_id
+		JOIN lessons.course_enrollment_lessons cel ON cel.course_enrollment_id = ce.id
+		JOIN lessons.lessons l ON l.id = cel.lesson_id
+		JOIN lessons.lesson_versions lv ON lv.id = cel.lesson_version_id AND lv.lesson_id = l.id
 		WHERE ce.id = $1 AND ce.student_id = $2
 		  AND ce.status IN ('in_progress', 'awaiting_curator')
 		  AND cel.lesson_id = $3
@@ -165,20 +165,20 @@ func (r *CourseEnrollmentRepository) ListLessons(
 	rows, err := r.pool.Query(ctx, `
 		SELECT cel.lesson_id, cel.lesson_version_id, cel.position, lv.title,
 		       le.id, COALESCE(le.status, 'not_started'),
-		       (SELECT count(*)::INTEGER FROM lesson_questions q
+		       (SELECT count(*)::INTEGER FROM lessons.lesson_questions q
 		        WHERE q.lesson_version_id = cel.lesson_version_id),
-		       (SELECT count(*)::INTEGER FROM student_answers sa
+		       (SELECT count(*)::INTEGER FROM lessons.student_answers sa
 		        WHERE sa.enrollment_id = le.id AND sa.lesson_version_id = cel.lesson_version_id),
 		       (SELECT count(*)::INTEGER
-		        FROM lesson_questions q
+		        FROM lessons.lesson_questions q
 		        JOIN LATERAL (
 		            SELECT aa.id, aa.processing_status
-		            FROM answer_attempts aa
+		            FROM lessons.answer_attempts aa
 		            WHERE aa.enrollment_id = le.id AND aa.question_id = q.id
 		            ORDER BY aa.created_at DESC, aa.id DESC
 		            LIMIT 1
 		        ) latest ON TRUE
-		        LEFT JOIN answer_attempt_reviews review ON review.answer_attempt_id = latest.id
+		        LEFT JOIN lessons.answer_attempt_reviews review ON review.answer_attempt_id = latest.id
 		        WHERE q.lesson_version_id = cel.lesson_version_id
 		          AND ce.mode = 'curator'
 		          AND le.status = 'completed'
@@ -186,38 +186,38 @@ func (r *CourseEnrollmentRepository) ListLessons(
 		          AND review.id IS NULL),
 		       (SELECT CASE WHEN EXISTS (
 		            SELECT 1
-		            FROM lesson_questions q
+		            FROM lessons.lesson_questions q
 		            JOIN LATERAL (
 		                SELECT aa.id
-		                FROM answer_attempts aa
+		                FROM lessons.answer_attempts aa
 		                WHERE aa.enrollment_id = le.id AND aa.question_id = q.id
 		                ORDER BY aa.created_at DESC, aa.id DESC
 		                LIMIT 1
 		            ) latest ON TRUE
-		            JOIN answer_attempt_reviews review ON review.answer_attempt_id = latest.id
+		            JOIN lessons.answer_attempt_reviews review ON review.answer_attempt_id = latest.id
 		            WHERE q.lesson_version_id = cel.lesson_version_id
 		              AND ce.mode = 'curator'
 		              AND le.status = 'completed'
 		              AND review.decision = 'needs_revision'
 		        ) THEN 1 ELSE 0 END),
 		       (SELECT count(*)::INTEGER
-		        FROM lesson_questions q
+		        FROM lessons.lesson_questions q
 		        JOIN LATERAL (
 		            SELECT aa.id
-		            FROM answer_attempts aa
+		            FROM lessons.answer_attempts aa
 		            WHERE aa.enrollment_id = le.id AND aa.question_id = q.id
 		            ORDER BY aa.created_at DESC, aa.id DESC
 		            LIMIT 1
 		        ) latest ON TRUE
-		        JOIN answer_attempt_reviews review ON review.answer_attempt_id = latest.id
+		        JOIN lessons.answer_attempt_reviews review ON review.answer_attempt_id = latest.id
 		        WHERE q.lesson_version_id = cel.lesson_version_id
 		          AND ce.mode = 'curator'
 		          AND le.status = 'completed'
 		          AND review.decision = 'needs_revision')
-		FROM course_enrollments ce
-		JOIN course_enrollment_lessons cel ON cel.course_enrollment_id = ce.id
-		JOIN lesson_versions lv ON lv.id = cel.lesson_version_id AND lv.lesson_id = cel.lesson_id
-		LEFT JOIN lesson_enrollments le
+		FROM lessons.course_enrollments ce
+		JOIN lessons.course_enrollment_lessons cel ON cel.course_enrollment_id = ce.id
+		JOIN lessons.lesson_versions lv ON lv.id = cel.lesson_version_id AND lv.lesson_id = cel.lesson_id
+		LEFT JOIN lessons.lesson_enrollments le
 		  ON le.course_enrollment_id = ce.id
 		 AND le.lesson_id = cel.lesson_id
 		 AND le.lesson_version_id = cel.lesson_version_id
