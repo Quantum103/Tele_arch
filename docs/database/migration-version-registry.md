@@ -25,7 +25,8 @@ Engine history table is authoritative for applied versions.
 
 - Branch: `implementation/postgresql-lessons`
 - Base: `integration/postgresql-foundation`
-- Base SHA: `a6b5baee526fe721c8d5fd651b4bfbb5a2da3ac2`
+- Initial branch base SHA: `a6b5baee526fe721c8d5fd651b4bfbb5a2da3ac2`
+- Synchronized target HEAD before PR: `ed31df183dd797205951989cb48af4c1bfe7b19d`
 - Reserved version: `000002`
 - Migration: `db/migrations/000002_lessons_persistence.up.sql`
 - Status: reserved; the migration must be validated by the shared Runner and real PostgreSQL integration tests before merge.
