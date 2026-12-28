@@ -133,7 +133,7 @@ func (r *CatalogRepository) ListLessonsForStaffByCourseID(ctx context.Context, c
 
 	const query = "SELECT c.id, c.title, cl.position, l.id, lv.id, lv.version_number, lv.status, " +
 		"lv.title, lv.description, lv.published_at, " +
-		"(SELECT count(*)::INTEGER FROM lessons.lesson_questions q WHERE q.lesson_version_id = lv.id) AS question_count\n" +
+		"(SELECT count(q.id)::INTEGER FROM lessons.lesson_questions q WHERE q.lesson_version_id = lv.id) AS question_count\n" +
 		"FROM lessons.courses c\n" +
 		"JOIN lessons.course_lessons cl ON cl.course_id = c.id\n" +
 		"JOIN lessons.lessons l ON l.id = cl.lesson_id\n" +
@@ -216,8 +216,7 @@ func (r *CatalogRepository) ListPublishedLessonsByCourseID(ctx context.Context, 
 		SELECT c.id, c.title, cl.position, l.id, lv.id, lv.version_number,
 		       lv.title, lv.description, lv.published_at,
 		       (
-		           SELECT count(*)
-		           FROM lessons.lesson_questions q
+		           SELECT count(q.id) FROM lessons.lesson_questions q
 		           WHERE q.lesson_version_id = lv.id
 		       ) AS question_count
 		FROM lessons.courses c
@@ -255,8 +254,7 @@ func (r *CatalogRepository) GetPublishedLessonInCourse(ctx context.Context, cour
 		SELECT c.id, c.title, cl.position, l.id, lv.id, lv.version_number,
 		       lv.title, lv.description, lv.published_at,
 		       (
-		           SELECT count(*)
-		           FROM lessons.lesson_questions q
+		           SELECT count(q.id) FROM lessons.lesson_questions q
 		           WHERE q.lesson_version_id = lv.id
 		       ) AS question_count
 		FROM lessons.courses c
@@ -282,8 +280,7 @@ func (r *CatalogRepository) GetPublishedLessonByID(ctx context.Context, lessonID
 		SELECT c.id, c.title, cl.position, l.id, lv.id, lv.version_number,
 		       lv.title, lv.description, lv.published_at,
 		       (
-		           SELECT count(*)
-		           FROM lessons.lesson_questions q
+		           SELECT count(q.id) FROM lessons.lesson_questions q
 		           WHERE q.lesson_version_id = lv.id
 		       ) AS question_count
 		FROM lessons.courses c
