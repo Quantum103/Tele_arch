@@ -3,10 +3,7 @@ package handlers
 import (
 	"net/http"
 	"strconv"
-	"strings"
-
 	"github.com/Quantum103/Tele_arch/lessons/internal/domain"
-	"github.com/Quantum103/Tele_arch/lessons/internal/rlscontext"
 )
 
 // internalCompatibilityRoutes exposes the service-to-service DTO contract used by
@@ -101,12 +98,7 @@ func (h *handlers) requireStudentDatabaseContext(next http.Handler) http.Handler
 			writeJSON(w, http.StatusUnauthorized, apiErrorResponse{Error: "student_identity_unavailable"})
 			return
 		}
-		if strings.TrimSpace(student.RLSContextToken) == "" {
-			writeJSON(w, http.StatusServiceUnavailable, apiErrorResponse{Error: "student_database_context_unavailable"})
-			return
-		}
-		ctx := rlscontext.WithToken(r.Context(), student.RLSContextToken)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r)
 	})
 }
 
