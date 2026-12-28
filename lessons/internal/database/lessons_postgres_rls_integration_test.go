@@ -342,14 +342,11 @@ func TestLessonsPublishedSnapshotsAndCourseInvariants(t *testing.T) {
 	`, courseID, lessonID); err != nil {
 		t.Fatalf("link first lesson to draft course: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO lessons.lessons DEFAULT VALUES
-	`); err != nil {
-		t.Fatalf("insert second lesson identity: %v", err)
-	}
 	var secondLessonID int64
-	if err := tx.QueryRow(ctx, `SELECT max(id) FROM lessons.lessons`).Scan(&secondLessonID); err != nil {
-		t.Fatalf("read second lesson identity: %v", err)
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.lessons DEFAULT VALUES RETURNING id
+	`).Scan(&secondLessonID); err != nil {
+		t.Fatalf("insert second lesson identity: %v", err)
 	}
 	expectSavepointFailure(t, ctx, tx, "duplicate_course_position", `
 		INSERT INTO lessons.course_lessons(course_id, lesson_id, position)
