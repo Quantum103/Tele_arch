@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	"errors"
+
+	"github.com/Quantum103/Tele_arch/lessons/internal/domain"
 	"github.com/Quantum103/Tele_arch/lessons/internal/rlscontext"
 
 	"github.com/jackc/pgx/v5"
@@ -86,7 +88,7 @@ func (p *scopedPool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 			token, ok := rlscontext.TokenFromContext(ctx)
 		if !ok {
 			_ = tx.Rollback(ctx)
-			return nil, errors.New("student-scoped PostgreSQL operation requires a User-issued signed RLS context token")
+			return nil, domain.ErrDatabaseContextUnavailable
 		}
 		_, err = tx.Exec(ctx, `
 			SELECT set_config('app.rls_context', $1, true)
