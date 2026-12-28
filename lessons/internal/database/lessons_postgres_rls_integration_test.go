@@ -452,8 +452,10 @@ func TestLessonsPublishedSnapshotsAndCourseInvariants(t *testing.T) {
 	const externalStudentID int64 = 9876543210123
 	var courseEnrollmentID int64
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO lessons.course_enrollments(student_id, course_id, run_number, mode, status)
-		VALUES ($1, $2, 1, 'curator', 'in_progress')
+		INSERT INTO lessons.course_enrollments(
+			student_id, course_id, run_number, mode, curator_staff_id, status
+		)
+		VALUES ($1, $2, 1, 'curator', 9001, 'in_progress')
 		RETURNING id
 	`, externalStudentID, courseID).Scan(&courseEnrollmentID); err != nil {
 		t.Fatalf("insert course enrollment: %v", err)
