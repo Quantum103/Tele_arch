@@ -470,6 +470,43 @@ func (r *BibleChapterRepository) RetryTelegraphChapterJob(
 	return nil
 }
 
+ 
+// FailTelegraphChapterJob moves an exhausted job to a terminal state only
+// when the caller still owns its lease token.
+func (r *BibleChapterRepository) FailTelegraphChapterJob(
+	ctx context.Context,
+	job domain.TelegraphChapterJob,
+	cause error,
+) error {
+	if r.pool == nil || job.ID <= 0 || strings.TrimSpace(job.LeaseToken) == "" {
+		return ErrInvalidInput
+	}
+	lastError := "неизвестная ошибка"
+	if cause != nil {
+		lastError = strings.TrimSpace(cause.Error())
+	}
+	if runes := []rune(lastError); len(runes) > 1000 {
+		lastError = string(runes[:1000])
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE lessons.bible_chapter_telegraph_jobs
+		SET status = 'failed',
+		    lease_until = NULL,
+		    lease_token = NULL,
+		    last_error = $3,
+		    completed_at = NULL,
+		    updated_at = now()
+		WHERE id = $1 AND status = 'processing' AND lease_token = $2
+	`, job.ID, job.LeaseToken, lastError)
+	if err != nil {
+		return mapDatabaseError("пометить задание Telegraph как окончательно неудачное", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
 func scanBibleChapter(row pgx.Row) (domain.BibleChapter, error) {
 	var chapter domain.BibleChapter
 	var bookID, chapterNumber int16
