@@ -27,8 +27,8 @@ func NewCourseEnrollmentRepository(pool *pgxpool.Pool) *CourseEnrollmentReposito
 
 // NewCourseEnrollmentRepositoryWithPools uses the runtime role for student-owned work;
 // unmarked operations remain on the deny-by-default runtime pool.
-func NewCourseEnrollmentRepositoryWithPools(studentPool, systemPool *pgxpool.Pool) *CourseEnrollmentRepository {
-	return &CourseEnrollmentRepository{pool: newScopedPoolWithPools(studentPool, systemPool)}
+func NewCourseEnrollmentRepositoryWithPools(studentPool, systemPool *pgxpool.Pool, issuers ...StudentRLSContextIssuer) *CourseEnrollmentRepository {
+	return &CourseEnrollmentRepository{pool: newScopedPoolWithPools(studentPool, systemPool, issuers...)}
 }
 
 // Start возвращает существующий запуск того же курса или создаёт новый.
