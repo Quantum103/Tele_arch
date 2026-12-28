@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"strconv"
@@ -62,6 +63,19 @@ func TestLessonsRuntimeRLSIsolation(t *testing.T) {
 	}
 	if err := systemPool.Ping(ctx); err != nil {
 		t.Fatalf("ping lessons_system: %v", err)
+	}
+
+	var systemRole string
+	var systemBypass, systemSuperuser bool
+	if err := systemPool.QueryRow(ctx, `
+		SELECT current_user, role.rolbypassrls, role.rolsuper
+		FROM pg_catalog.pg_roles AS role
+		WHERE role.rolname = current_user
+	`).Scan(&systemRole, &systemBypass, &systemSuperuser); err != nil {
+		t.Fatalf("inspect system role flags: %v", err)
+	}
+	if systemRole != "lessons_system" || !systemBypass || systemSuperuser {
+		t.Fatalf("unexpected system identity: role=%s BYPASSRLS=%t SUPERUSER=%t", systemRole, systemBypass, systemSuperuser)
 	}
 
 	var runtimeRole string
@@ -193,6 +207,31 @@ func TestLessonsRuntimeRLSIsolation(t *testing.T) {
 	}
 	if leaked != "" {
 		t.Fatalf("signed context leaked from transaction: %q", leaked)
+	}
+
+	// A token with a valid payload but modified HMAC bytes must be rejected.
+	tokenParts := strings.SplitN(token, ".", 2)
+	if len(tokenParts) != 2 {
+		t.Fatalf("signed context token has invalid shape")
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(tokenParts[1])
+	if err != nil || len(signature) == 0 {
+		t.Fatalf("decode signed context signature: %v", err)
+	}
+	signature[0] ^= 0xff
+	invalidSignatureToken := tokenParts[0] + "." + base64.RawURLEncoding.EncodeToString(signature)
+	invalidTx, err := runtimePool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("begin invalid-signature transaction: %v", err)
+	}
+	if _, err := invalidTx.Exec(ctx, `SELECT set_config('app.rls_context', $1, true)`, invalidSignatureToken); err != nil {
+		_ = invalidTx.Rollback(ctx)
+		t.Fatalf("set invalid-signature token: %v", err)
+	}
+	err = invalidTx.QueryRow(ctx, `SELECT count(*) FROM lessons.course_enrollments`).Scan(&count)
+	_ = invalidTx.Rollback(ctx)
+	if err == nil {
+		t.Fatalf("database accepted a token with a modified HMAC signature")
 	}
 
 	// Replaying a token from the previous transaction/backend scope is rejected.
