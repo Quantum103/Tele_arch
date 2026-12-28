@@ -238,7 +238,8 @@ func TestLessonsRuntimeRLSIsolation(t *testing.T) {
 		_ = invalidTx.Rollback(ctx)
 		t.Fatalf("set invalid-signature token: %v", err)
 	}
-	err = invalidTx.QueryRow(ctx, `SELECT count(*) FROM lessons.course_enrollments`).Scan(&count)
+	var invalidCount int
+	err = invalidTx.QueryRow(ctx, `SELECT count(*) FROM lessons.course_enrollments`).Scan(&invalidCount)
 	_ = invalidTx.Rollback(ctx)
 	if err == nil {
 		t.Fatalf("database accepted a token with a modified HMAC signature")
