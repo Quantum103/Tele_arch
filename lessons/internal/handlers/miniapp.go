@@ -9,6 +9,7 @@ import (
  "time"
 
  "github.com/Quantum103/Tele_arch/lessons/internal/domain"
+ "github.com/Quantum103/Tele_arch/lessons/internal/clients"
  "github.com/Quantum103/Tele_arch/lessons/internal/service"
 )
 
@@ -97,6 +98,7 @@ func writeMiniAppDomainError(w http.ResponseWriter,err error) {
  case errors.Is(err,domain.ErrInvalidInput):writeJSON(w,http.StatusBadRequest,apiErrorResponse{Error:"invalid_request"})
  case errors.Is(err,domain.ErrConflict):writeJSON(w,http.StatusConflict,apiErrorResponse{Error:"conflict"})
  case errors.Is(err,domain.ErrRateLimited):writeJSON(w,http.StatusTooManyRequests,apiErrorResponse{Error:"rate_limited"})
+ case errors.Is(err,clients.ErrDependencyUnavailable):writeJSON(w,http.StatusServiceUnavailable,apiErrorResponse{Error:"dependency_unavailable"})
  case errors.Is(err,domain.ErrInvalidState):writeJSON(w,http.StatusConflict,apiErrorResponse{Error:"invalid_state"})
  default:writeJSON(w,http.StatusInternalServerError,apiErrorResponse{Error:"internal_error"})
  }
