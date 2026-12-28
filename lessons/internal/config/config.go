@@ -22,12 +22,16 @@ type Config struct {
  InternalServiceToken string // deprecated; not used for internal authentication
  PublicOrigin string
  HTTPAddr string
+ TelegraphAccessToken string
+ TelegraphAuthorName string
 }
 func Load()(Config,error){
  databaseURL, err := envValueOrFile("LESSONS_DATABASE_URL","LESSONS_DATABASE_URL_FILE")
  if err != nil { return Config{}, fmt.Errorf("load Lessons runtime database credentials: %w",err) }
  systemDatabaseURL, err := envValueOrFile("LESSONS_SYSTEM_DATABASE_URL","LESSONS_SYSTEM_DATABASE_URL_FILE")
  if err != nil { return Config{}, fmt.Errorf("load Lessons system database credentials: %w",err) }
+ telegraphToken, err := envValueOrFile("LESSONS_TELEGRAPH_ACCESS_TOKEN","LESSONS_TELEGRAPH_ACCESS_TOKEN_FILE")
+ if err != nil { return Config{}, fmt.Errorf("load Telegraph access token: %w",err) }
  c:=Config{
   DatabaseURL:databaseURL,
   SystemDatabaseURL:systemDatabaseURL,
@@ -43,6 +47,8 @@ func Load()(Config,error){
   UserServiceToken:getenv("USER_SERVICE_TOKEN"),
   PublicOrigin:getenv("LESSONS_PUBLIC_ORIGIN"),
   HTTPAddr:getenv("LESSONS_HTTP_ADDR"),
+  TelegraphAccessToken:telegraphToken,
+  TelegraphAuthorName:getenv("LESSONS_TELEGRAPH_AUTHOR_NAME"),
  }
  if c.HTTPAddr==""{c.HTTPAddr=":8083"}
  required:=[]struct{name,value string}{
