@@ -174,6 +174,13 @@ func (r *CatalogRepository) CreateCourseCategory(ctx context.Context, title stri
 		return domain.CourseCategory{}, mapDatabaseError("начать создание категории", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		SELECT pg_catalog.pg_advisory_xact_lock(
+			pg_catalog.hashtextextended('lessons.course_categories.sort_order', 0)
+		)
+	`); err != nil {
+		return domain.CourseCategory{}, mapDatabaseError("заблокировать порядок категорий", err)
+	}
 	var category domain.CourseCategory
 	err = tx.QueryRow(ctx, `
 		INSERT INTO lessons.course_categories (title, sort_order)
