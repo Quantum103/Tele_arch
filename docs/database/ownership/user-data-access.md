@@ -1,9 +1,9 @@
 # User Service: аудит владения данными и доступа к PostgreSQL
 
-**Исследуемый commit:** [dcfe8ea99aa36eaaa46e97fda21734268d293ce1](https://github.com/Quantum103/Tele_arch/commit/dcfe8ea99aa36eaaa46e97fda21734268d293ce1)  
-**Базовая ветка:** integration/postgresql-foundation  
-**Рабочая ветка:** audit/database-user-ownership  
-**Метод:** статический анализ исходного кода, SQL в Go-репозиториях, конфигурации, HTTP-контрактов и имеющихся database-документов.  
+**Исследуемый commit:** [dcfe8ea99aa36eaaa46e97fda21734268d293ce1](https://github.com/Quantum103/Tele_arch/commit/dcfe8ea99aa36eaaa46e97fda21734268d293ce1)
+**Базовая ветка:** integration/postgresql-foundation
+**Рабочая ветка:** audit/database-user-ownership
+**Метод:** статический анализ исходного кода, SQL в Go-репозиториях, конфигурации, HTTP-контрактов и имеющихся database-документов.
 **Ограничение доказательств:** к живому PostgreSQL-каталогу в рамках аудита доступа не было; наличие таблиц, grants, RLS policies и фактического search_path в развернутой БД не подтверждалось.
 
 ## 1. User Service data responsibility
