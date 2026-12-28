@@ -246,7 +246,7 @@ func (r *BibleChapterRepository) EnqueueTelegraphChapter(
 		    last_error = NULL,
 		    completed_at = NULL,
 		    updated_at = now()
-		WHERE bible_chapter_telegraph_jobs.status = 'completed'
+		WHERE bible_chapter_telegraph_jobs.status IN ('completed', 'failed')
 	`, translationCode, bookID, chapterNumber)
 	if err != nil {
 		return mapDatabaseError("поставить главу в очередь подготовки Telegraph", err)
