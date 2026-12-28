@@ -442,10 +442,672 @@ CREATE TABLE lessons.bible_chapter_telegraph_jobs (
     ),
     CONSTRAINT lessons_bible_telegraph_jobs_completed_check
         CHECK ((status = 'completed') = (completed_at IS NOT NULL)),
-    CONSTRAINT lessons_bible_telegraph_jobs_chapter_fk
-        FOREIGN KEY (translation_code, book_id, chapter_number)
-        REFERENCES lessons.bible_chapters(translation_code, book_id, chapter_number)
-        ON UPDATE RESTRICT ON DELETE CASCADE
+    CONSTRAINT lessons_bible_telegraph_jobs_translation_check
+        CHECK (translation_code ~ '^[a-z][a-z0-9_-]{0,31}
+);
+CREATE INDEX lessons_bible_telegraph_jobs_claim_idx
+    ON lessons.bible_chapter_telegraph_jobs(status, available_at, id)
+    WHERE status IN ('queued', 'processing');
+
+-- Local transactional outbox replaces direct writes to the Platform-owned audit ledger.
+CREATE TABLE lessons.audit_outbox (
+    event_id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+    actor_staff_id bigint,
+    action text NOT NULL,
+    entity_type text NOT NULL,
+    entity_id bigint NOT NULL,
+    details jsonb NOT NULL DEFAULT '{}'::jsonb,
+    status text NOT NULL DEFAULT 'pending',
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    lease_until timestamptz,
+    lease_token uuid,
+    last_error text,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    delivered_at timestamptz,
+    CONSTRAINT lessons_audit_outbox_action_nonempty CHECK (btrim(action) <> ''),
+    CONSTRAINT lessons_audit_outbox_entity_type_nonempty CHECK (btrim(entity_type) <> ''),
+    CONSTRAINT lessons_audit_outbox_status_check CHECK (status IN ('pending', 'processing', 'delivered', 'failed')),
+    CONSTRAINT lessons_audit_outbox_lease_check CHECK (
+        (status = 'processing' AND lease_until IS NOT NULL AND lease_token IS NOT NULL)
+        OR (status <> 'processing' AND lease_until IS NULL AND lease_token IS NULL)
+    ),
+    CONSTRAINT lessons_audit_outbox_delivered_check
+        CHECK ((status = 'delivered') = (delivered_at IS NOT NULL)),
+    CONSTRAINT lessons_audit_outbox_details_size CHECK (pg_catalog.pg_column_size(details) <= 16384)
+);
+CREATE INDEX lessons_audit_outbox_delivery_idx
+    ON lessons.audit_outbox(status, available_at, created_at)
+    WHERE status IN ('pending', 'processing');
+
+-- Concurrent course starts serialize on the external student/course pair.
+CREATE FUNCTION lessons.allocate_course_run_number()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, lessons
+AS $function$
+DECLARE
+    current_max integer;
+BEGIN
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(NEW.student_id::text || ':' || NEW.course_id::text, 0)
+    );
+    SELECT COALESCE(max(run_number), 0)
+      INTO current_max
+      FROM lessons.course_enrollments
+     WHERE student_id = NEW.student_id AND course_id = NEW.course_id;
+    NEW.run_number := GREATEST(NEW.run_number, current_max + 1);
+    RETURN NEW;
+END
+$function$;
+CREATE TRIGGER lessons_course_enrollments_allocate_run
+    BEFORE INSERT ON lessons.course_enrollments
+    FOR EACH ROW EXECUTE FUNCTION lessons.allocate_course_run_number();
+
+CREATE FUNCTION lessons.protect_published_lesson_version()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, lessons
+AS $function$
+BEGIN
+    IF OLD.status IN ('published', 'archived') AND (
+        NEW.lesson_id IS DISTINCT FROM OLD.lesson_id
+        OR NEW.version_number IS DISTINCT FROM OLD.version_number
+        OR NEW.title IS DISTINCT FROM OLD.title
+        OR NEW.description IS DISTINCT FROM OLD.description
+        OR NEW.created_by_staff_id IS DISTINCT FROM OLD.created_by_staff_id
+        OR NEW.created_at IS DISTINCT FROM OLD.created_at
+        OR NEW.published_at IS DISTINCT FROM OLD.published_at
+    ) THEN
+        RAISE EXCEPTION 'published lesson versions are immutable; create a new draft revision'
+            USING ERRCODE = '55000';
+    END IF;
+    IF OLD.status = 'published' AND NEW.status NOT IN ('published', 'archived') THEN
+        RAISE EXCEPTION 'published lesson version can only be archived' USING ERRCODE = '55000';
+    END IF;
+    IF OLD.status = 'archived' AND NEW.status <> 'archived' THEN
+        RAISE EXCEPTION 'archived lesson version cannot be reactivated' USING ERRCODE = '55000';
+    END IF;
+    IF OLD.status = 'draft' AND NEW.status = 'published' THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM lessons.lesson_questions q WHERE q.lesson_version_id = OLD.id
+        ) THEN
+            RAISE EXCEPTION 'cannot publish a lesson version without questions' USING ERRCODE = '23514';
+        END IF;
+        IF EXISTS (
+            SELECT 1
+              FROM lessons.lesson_questions q
+             WHERE q.lesson_version_id = OLD.id
+               AND q.answer_type IN ('single_choice', 'multiple_choice')
+               AND (
+                   (SELECT count(*) FROM lessons.question_options o WHERE o.question_id = q.id) < 2
+                   OR (q.answer_type = 'single_choice'
+                       AND (SELECT count(*) FROM lessons.question_options o WHERE o.question_id = q.id AND o.is_correct) <> 1)
+                   OR (q.answer_type = 'multiple_choice'
+                       AND (SELECT count(*) FROM lessons.question_options o WHERE o.question_id = q.id AND o.is_correct) < 1)
+               )
+        ) THEN
+            RAISE EXCEPTION 'choice questions require valid options and correct answers' USING ERRCODE = '23514';
+        END IF;
+        NEW.published_at := COALESCE(NEW.published_at, clock_timestamp());
+    END IF;
+    RETURN NEW;
+END
+$function$;
+CREATE TRIGGER lessons_lesson_versions_immutable
+    BEFORE UPDATE ON lessons.lesson_versions
+    FOR EACH ROW EXECUTE FUNCTION lessons.protect_published_lesson_version();
+
+CREATE FUNCTION lessons.require_draft_question_parent()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, lessons
+AS $function$
+DECLARE
+    old_version_id bigint;
+    new_version_id bigint;
+    old_version_status text;
+    new_version_status text;
+    old_question_id bigint;
+    new_question_id bigint;
+BEGIN
+    IF TG_TABLE_NAME = 'lesson_questions' THEN
+        IF TG_OP IN ('UPDATE', 'DELETE') THEN
+            old_version_id := OLD.lesson_version_id;
+        END IF;
+        IF TG_OP IN ('INSERT', 'UPDATE') THEN
+            new_version_id := NEW.lesson_version_id;
+        END IF;
+    ELSE
+        IF TG_OP IN ('UPDATE', 'DELETE') THEN
+            old_question_id := OLD.question_id;
+        END IF;
+        IF TG_OP IN ('INSERT', 'UPDATE') THEN
+            new_question_id := NEW.question_id;
+        END IF;
+        IF old_question_id IS NOT NULL THEN
+            SELECT lesson_version_id INTO old_version_id
+              FROM lessons.lesson_questions WHERE id = old_question_id;
+        END IF;
+        IF new_question_id IS NOT NULL THEN
+            SELECT lesson_version_id INTO new_version_id
+              FROM lessons.lesson_questions WHERE id = new_question_id;
+        END IF;
+    END IF;
+
+    IF old_version_id IS NOT NULL THEN
+        SELECT status INTO old_version_status
+          FROM lessons.lesson_versions WHERE id = old_version_id;
+        IF old_version_status IS DISTINCT FROM 'draft' THEN
+            RAISE EXCEPTION 'published lesson version content is immutable'
+                USING ERRCODE = '55000';
+        END IF;
+    END IF;
+    IF new_version_id IS NOT NULL THEN
+        SELECT status INTO new_version_status
+          FROM lessons.lesson_versions WHERE id = new_version_id;
+        IF new_version_status IS DISTINCT FROM 'draft' THEN
+            RAISE EXCEPTION 'published lesson version content is immutable'
+                USING ERRCODE = '55000';
+        END IF;
+    END IF;
+
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END
+$function$;
+
+CREATE TRIGGER lessons_lesson_questions_draft_only
+    BEFORE INSERT OR UPDATE OR DELETE ON lessons.lesson_questions
+    FOR EACH ROW EXECUTE FUNCTION lessons.require_draft_question_parent();
+CREATE TRIGGER lessons_question_options_draft_only
+    BEFORE INSERT OR UPDATE OR DELETE ON lessons.question_options
+    FOR EACH ROW EXECUTE FUNCTION lessons.require_draft_question_parent();
+CREATE TRIGGER lessons_question_criteria_draft_only
+    BEFORE INSERT OR UPDATE OR DELETE ON lessons.question_criteria
+    FOR EACH ROW EXECUTE FUNCTION lessons.require_draft_question_parent();
+CREATE TRIGGER lessons_question_mistakes_draft_only
+    BEFORE INSERT OR UPDATE OR DELETE ON lessons.question_common_mistakes
+    FOR EACH ROW EXECUTE FUNCTION lessons.require_draft_question_parent();
+CREATE TRIGGER lessons_question_passages_draft_only
+    BEFORE INSERT OR UPDATE OR DELETE ON lessons.question_bible_passages
+    FOR EACH ROW EXECUTE FUNCTION lessons.require_draft_question_parent();
+
+CREATE FUNCTION lessons.protect_published_bible_passages()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, lessons
+AS $function$
+DECLARE
+    passage_id_value bigint;
+BEGIN
+    passage_id_value := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE OLD.id END;
+    IF EXISTS (
+        SELECT 1
+          FROM lessons.question_bible_passages link
+          JOIN lessons.lesson_questions question ON question.id = link.question_id
+          JOIN lessons.lesson_versions version ON version.id = question.lesson_version_id
+         WHERE link.passage_id = passage_id_value
+           AND version.status IN ('published', 'archived')
+    ) THEN
+        RAISE EXCEPTION 'Bible passages referenced by a published lesson version are immutable'
+            USING ERRCODE = '55000';
+    END IF;
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END
+$function$;
+CREATE TRIGGER lessons_bible_passages_published_immutable
+    BEFORE UPDATE OR DELETE ON lessons.bible_passages
+    FOR EACH ROW EXECUTE FUNCTION lessons.protect_published_bible_passages();
+
+CREATE FUNCTION lessons.validate_course_publication()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, lessons
+AS $function$
+BEGIN
+    IF NEW.status = 'published' AND OLD.status <> 'published' THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM lessons.course_lessons link WHERE link.course_id = NEW.id
+        ) OR EXISTS (
+            SELECT 1
+              FROM lessons.course_lessons link
+              LEFT JOIN LATERAL (
+                  SELECT version.id
+                    FROM lessons.lesson_versions version
+                   WHERE version.lesson_id = link.lesson_id
+                     AND version.status = 'published'
+                   ORDER BY version.version_number DESC, version.id DESC
+                   LIMIT 1
+              ) published ON TRUE
+             WHERE link.course_id = NEW.id
+               AND (
+                   published.id IS NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM lessons.lesson_questions question
+                        WHERE question.lesson_version_id = published.id
+                   )
+               )
+        ) THEN
+            RAISE EXCEPTION 'every course lesson must have a published version with questions'
+                USING ERRCODE = '23514';
+        END IF;
+        NEW.published_at := COALESCE(NEW.published_at, clock_timestamp());
+    END IF;
+    RETURN NEW;
+END
+$function$;
+CREATE TRIGGER lessons_courses_validate_publication
+    BEFORE UPDATE OF status ON lessons.courses
+    FOR EACH ROW EXECUTE FUNCTION lessons.validate_course_publication();
+
+CREATE FUNCTION lessons.validate_course_lesson_link()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, lessons
+AS $function$
+DECLARE
+    course_status text;
+BEGIN
+    SELECT status INTO course_status
+      FROM lessons.courses
+     WHERE id = CASE WHEN TG_OP = 'DELETE' THEN OLD.course_id ELSE NEW.course_id END
+     FOR UPDATE;
+
+    IF course_status = 'published' THEN
+        IF TG_OP = 'DELETE' THEN
+            RAISE EXCEPTION 'published course lesson membership cannot be removed'
+                USING ERRCODE = '55000';
+        END IF;
+        IF TG_OP = 'UPDATE' THEN
+            RAISE EXCEPTION 'published course lesson membership/order is append-only'
+                USING ERRCODE = '55000';
+        END IF;
+    END IF;
+
+    -- Append is permitted for a published course: the lesson becomes
+    -- student-visible after its first version is published. Existing enrollment
+    -- snapshots remain pinned to their original lesson/version set.
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END
+$function$;
+CREATE TRIGGER lessons_course_lessons_validate_link
+    BEFORE INSERT OR UPDATE OR DELETE ON lessons.course_lessons
+    FOR EACH ROW EXECUTE FUNCTION lessons.validate_course_lesson_link();
+
+CREATE FUNCTION lessons.protect_course_run_snapshot()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, lessons
+AS $function$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        RAISE EXCEPTION 'course enrollment lesson snapshots are immutable' USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END
+$function$;
+CREATE TRIGGER lessons_course_enrollment_lessons_immutable
+    BEFORE UPDATE ON lessons.course_enrollment_lessons
+    FOR EACH ROW EXECUTE FUNCTION lessons.protect_course_run_snapshot();
+
+CREATE FUNCTION lessons.protect_answer_attempt_snapshot()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, lessons
+AS $function$
+BEGIN
+    IF NEW.answer_id IS DISTINCT FROM OLD.answer_id
+       OR NEW.enrollment_id IS DISTINCT FROM OLD.enrollment_id
+       OR NEW.lesson_version_id IS DISTINCT FROM OLD.lesson_version_id
+       OR NEW.question_id IS DISTINCT FROM OLD.question_id
+       OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+       OR NEW.submitted_answer_text IS DISTINCT FROM OLD.submitted_answer_text
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        RAISE EXCEPTION 'submitted answer attempts are immutable snapshots' USING ERRCODE = '55000';
+    END IF;
+    IF OLD.processing_status IN ('completed', 'failed')
+       AND ROW(NEW.processing_status, NEW.evaluation_result, NEW.explanation, NEW.missing_points,
+               NEW.provider, NEW.model, NEW.duration_ms, NEW.error_code, NEW.completed_at)
+           IS DISTINCT FROM
+           ROW(OLD.processing_status, OLD.evaluation_result, OLD.explanation, OLD.missing_points,
+               OLD.provider, OLD.model, OLD.duration_ms, OLD.error_code, OLD.completed_at) THEN
+        RAISE EXCEPTION 'finalized answer attempt processing result is immutable' USING ERRCODE = '55000';
+    END IF;
+    IF NEW.processing_status <> OLD.processing_status
+       AND NOT (
+           (OLD.processing_status = 'pending' AND NEW.processing_status IN ('running', 'completed', 'failed'))
+           OR (OLD.processing_status = 'running' AND NEW.processing_status IN ('completed', 'failed'))
+       ) THEN
+        RAISE EXCEPTION 'invalid answer attempt processing transition' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END
+$function$;
+CREATE TRIGGER lessons_answer_attempts_snapshot_immutable
+    BEFORE UPDATE ON lessons.answer_attempts
+    FOR EACH ROW EXECUTE FUNCTION lessons.protect_answer_attempt_snapshot();
+
+CREATE FUNCTION lessons.protect_answer_attempt_options()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, lessons
+AS $function$
+BEGIN
+    RAISE EXCEPTION 'submitted answer option snapshots are immutable' USING ERRCODE = '55000';
+END
+$function$;
+CREATE TRIGGER lessons_answer_attempt_options_immutable
+    BEFORE UPDATE ON lessons.answer_attempt_options
+    FOR EACH ROW EXECUTE FUNCTION lessons.protect_answer_attempt_options();
+
+CREATE FUNCTION lessons.protect_answer_attempt_reviews()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, lessons
+AS $function$
+BEGIN
+    RAISE EXCEPTION 'curator review history is immutable' USING ERRCODE = '55000';
+END
+$function$;
+CREATE TRIGGER lessons_answer_attempt_reviews_immutable
+    BEFORE UPDATE ON lessons.answer_attempt_reviews
+    FOR EACH ROW EXECUTE FUNCTION lessons.protect_answer_attempt_reviews();
+
+CREATE FUNCTION lessons.current_student_id()
+RETURNS bigint
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = pg_catalog, lessons
+AS $function$
+    SELECT (platform.current_rls_context(
+        'lessons', 'lessons', 'learning', 'access', 'student'
+    )->>'subject_id')::bigint
+$function$;
+
+-- Public catalog/content is read through the runtime role, but drafts remain hidden.
+ALTER TABLE lessons.course_categories ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_course_categories_published_read ON lessons.course_categories
+    FOR SELECT TO lessons_runtime
+    USING (EXISTS (
+        SELECT 1 FROM lessons.courses course
+         WHERE course.category_id = id AND course.status = 'published'
+    ));
+
+ALTER TABLE lessons.courses ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_courses_published_read ON lessons.courses
+    FOR SELECT TO lessons_runtime USING (status = 'published');
+
+ALTER TABLE lessons.course_lessons ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_course_lessons_published_read ON lessons.course_lessons
+    FOR SELECT TO lessons_runtime USING (EXISTS (
+        SELECT 1 FROM lessons.courses course
+         WHERE course.id = course_id AND course.status = 'published'
+    ));
+
+ALTER TABLE lessons.lessons ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_lessons_published_read ON lessons.lessons
+    FOR SELECT TO lessons_runtime USING (EXISTS (
+        SELECT 1 FROM lessons.lesson_versions version
+         WHERE version.lesson_id = id AND version.status IN ('published', 'archived')
+    ));
+
+ALTER TABLE lessons.lesson_versions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_versions_published_read ON lessons.lesson_versions
+    FOR SELECT TO lessons_runtime USING (status IN ('published', 'archived'));
+
+ALTER TABLE lessons.lesson_questions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_questions_published_read ON lessons.lesson_questions
+    FOR SELECT TO lessons_runtime USING (EXISTS (
+        SELECT 1 FROM lessons.lesson_versions version
+         WHERE version.id = lesson_version_id AND version.status IN ('published', 'archived')
+    ));
+
+ALTER TABLE lessons.question_options ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_question_options_published_read ON lessons.question_options
+    FOR SELECT TO lessons_runtime USING (EXISTS (
+        SELECT 1
+          FROM lessons.lesson_questions question
+          JOIN lessons.lesson_versions version ON version.id = question.lesson_version_id
+         WHERE question.id = question_id AND version.status IN ('published', 'archived')
+    ));
+
+ALTER TABLE lessons.question_criteria ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_question_criteria_published_read ON lessons.question_criteria
+    FOR SELECT TO lessons_runtime USING (EXISTS (
+        SELECT 1
+          FROM lessons.lesson_questions question
+          JOIN lessons.lesson_versions version ON version.id = question.lesson_version_id
+         WHERE question.id = question_id AND version.status IN ('published', 'archived')
+    ));
+
+ALTER TABLE lessons.question_common_mistakes ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_question_mistakes_published_read ON lessons.question_common_mistakes
+    FOR SELECT TO lessons_runtime USING (EXISTS (
+        SELECT 1
+          FROM lessons.lesson_questions question
+          JOIN lessons.lesson_versions version ON version.id = question.lesson_version_id
+         WHERE question.id = question_id AND version.status IN ('published', 'archived')
+    ));
+
+ALTER TABLE lessons.bible_passages ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_bible_passages_published_read ON lessons.bible_passages
+    FOR SELECT TO lessons_runtime USING (EXISTS (
+        SELECT 1
+          FROM lessons.question_bible_passages link
+          JOIN lessons.lesson_questions question ON question.id = link.question_id
+          JOIN lessons.lesson_versions version ON version.id = question.lesson_version_id
+         WHERE link.passage_id = id AND version.status IN ('published', 'archived')
+    ));
+
+ALTER TABLE lessons.question_bible_passages ENABLE ROW LEVEL SECURITY;
+CREATE POLICY lessons_question_bible_passages_published_read ON lessons.question_bible_passages
+    FOR SELECT TO lessons_runtime USING (EXISTS (
+        SELECT 1
+          FROM lessons.lesson_questions question
+          JOIN lessons.lesson_versions version ON version.id = question.lesson_version_id
+         WHERE question.id = question_id AND version.status IN ('published', 'archived')
+    ));
+
+-- Every learning/answer relation uses the same User-issued, transaction-bound
+-- student context. A forged app.rls_student_id/app.rls_telegram_id GUC has no effect.
+ALTER TABLE lessons.course_enrollments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lessons.course_enrollments FORCE ROW LEVEL SECURITY;
+CREATE POLICY lessons_course_enrollments_student_scope ON lessons.course_enrollments
+    FOR ALL TO lessons_runtime
+    USING (student_id = lessons.current_student_id())
+    WITH CHECK (student_id = lessons.current_student_id());
+
+ALTER TABLE lessons.course_enrollment_lessons ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lessons.course_enrollment_lessons FORCE ROW LEVEL SECURITY;
+CREATE POLICY lessons_course_enrollment_lessons_student_scope ON lessons.course_enrollment_lessons
+    FOR ALL TO lessons_runtime
+    USING (EXISTS (
+        SELECT 1 FROM lessons.course_enrollments enrollment
+         WHERE enrollment.id = course_enrollment_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ))
+    WITH CHECK (EXISTS (
+        SELECT 1 FROM lessons.course_enrollments enrollment
+         WHERE enrollment.id = course_enrollment_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ));
+
+ALTER TABLE lessons.lesson_enrollments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lessons.lesson_enrollments FORCE ROW LEVEL SECURITY;
+CREATE POLICY lessons_lesson_enrollments_student_scope ON lessons.lesson_enrollments
+    FOR ALL TO lessons_runtime
+    USING (student_id = lessons.current_student_id())
+    WITH CHECK (student_id = lessons.current_student_id());
+
+ALTER TABLE lessons.student_answers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lessons.student_answers FORCE ROW LEVEL SECURITY;
+CREATE POLICY lessons_student_answers_student_scope ON lessons.student_answers
+    FOR ALL TO lessons_runtime
+    USING (EXISTS (
+        SELECT 1 FROM lessons.lesson_enrollments enrollment
+         WHERE enrollment.id = lessons.student_answers.enrollment_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ))
+    WITH CHECK (EXISTS (
+        SELECT 1 FROM lessons.lesson_enrollments enrollment
+         WHERE enrollment.id = lessons.student_answers.enrollment_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ));
+
+ALTER TABLE lessons.student_answer_options ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lessons.student_answer_options FORCE ROW LEVEL SECURITY;
+CREATE POLICY lessons_student_answer_options_student_scope ON lessons.student_answer_options
+    FOR ALL TO lessons_runtime
+    USING (EXISTS (
+        SELECT 1
+          FROM lessons.student_answers answer
+          JOIN lessons.lesson_enrollments enrollment ON enrollment.id = answer.enrollment_id
+         WHERE answer.id = lessons.student_answer_options.answer_id
+           AND answer.question_id = lessons.student_answer_options.question_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ))
+    WITH CHECK (EXISTS (
+        SELECT 1
+          FROM lessons.student_answers answer
+          JOIN lessons.lesson_enrollments enrollment ON enrollment.id = answer.enrollment_id
+         WHERE answer.id = lessons.student_answer_options.answer_id
+           AND answer.question_id = lessons.student_answer_options.question_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ));
+
+ALTER TABLE lessons.answer_attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lessons.answer_attempts FORCE ROW LEVEL SECURITY;
+CREATE POLICY lessons_answer_attempts_student_scope ON lessons.answer_attempts
+    FOR ALL TO lessons_runtime
+    USING (EXISTS (
+        SELECT 1 FROM lessons.lesson_enrollments enrollment
+         WHERE enrollment.id = lessons.answer_attempts.enrollment_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ))
+    WITH CHECK (EXISTS (
+        SELECT 1 FROM lessons.lesson_enrollments enrollment
+         WHERE enrollment.id = lessons.answer_attempts.enrollment_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ));
+
+ALTER TABLE lessons.answer_attempt_options ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lessons.answer_attempt_options FORCE ROW LEVEL SECURITY;
+CREATE POLICY lessons_answer_attempt_options_student_scope ON lessons.answer_attempt_options
+    FOR ALL TO lessons_runtime
+    USING (EXISTS (
+        SELECT 1
+          FROM lessons.answer_attempts attempt
+          JOIN lessons.lesson_enrollments enrollment ON enrollment.id = attempt.enrollment_id
+         WHERE attempt.id = lessons.answer_attempt_options.attempt_id
+           AND attempt.question_id = lessons.answer_attempt_options.question_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ))
+    WITH CHECK (EXISTS (
+        SELECT 1
+          FROM lessons.answer_attempts attempt
+          JOIN lessons.lesson_enrollments enrollment ON enrollment.id = attempt.enrollment_id
+         WHERE attempt.id = lessons.answer_attempt_options.attempt_id
+           AND attempt.question_id = lessons.answer_attempt_options.question_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ));
+
+ALTER TABLE lessons.answer_attempt_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lessons.answer_attempt_reviews FORCE ROW LEVEL SECURITY;
+CREATE POLICY lessons_answer_attempt_reviews_student_read ON lessons.answer_attempt_reviews
+    FOR SELECT TO lessons_runtime
+    USING (EXISTS (
+        SELECT 1
+          FROM lessons.answer_attempts attempt
+          JOIN lessons.lesson_enrollments enrollment ON enrollment.id = attempt.enrollment_id
+         WHERE attempt.id = answer_attempt_id
+           AND enrollment.student_id = lessons.current_student_id()
+    ));
+
+-- The Telegram publishing queue is service-owned, not User-owned. Runtime
+-- workers claim rows with FOR UPDATE SKIP LOCKED and lease-token compare-and-set.
+GRANT USAGE ON SCHEMA lessons TO lessons_runtime, lessons_system;
+GRANT USAGE ON SCHEMA platform TO lessons_runtime;
+GRANT EXECUTE ON FUNCTION lessons.current_student_id() TO lessons_runtime;
+
+GRANT SELECT ON
+    lessons.course_categories, lessons.courses, lessons.course_lessons,
+    lessons.lessons, lessons.lesson_versions,
+    lessons.bible_passages, lessons.question_bible_passages,
+    lessons.bible_chapters, lessons.bible_chapter_telegraph_links
+TO lessons_runtime;
+
+-- Runtime may render the prompt and choices, but must never read answer keys,
+-- scoring criteria, expected explanations, or curator-only common mistakes.
+REVOKE SELECT ON
+    lessons.lesson_questions, lessons.question_options,
+    lessons.question_criteria, lessons.question_common_mistakes
+FROM lessons_runtime;
+GRANT SELECT (id, lesson_version_id, question_number, prompt, answer_type, note, created_at, updated_at)
+    ON lessons.lesson_questions TO lessons_runtime;
+GRANT SELECT (id, question_id, option_key, option_text, sort_order)
+    ON lessons.question_options TO lessons_runtime;
+
+GRANT SELECT, INSERT, UPDATE ON
+    lessons.course_enrollments, lessons.lesson_enrollments, lessons.student_answers
+TO lessons_runtime;
+GRANT SELECT, INSERT ON
+    lessons.course_enrollment_lessons, lessons.answer_attempts, lessons.answer_attempt_options
+TO lessons_runtime;
+GRANT SELECT, INSERT, DELETE ON lessons.student_answer_options TO lessons_runtime;
+GRANT SELECT, INSERT, UPDATE ON lessons.bible_chapters, lessons.bible_chapter_telegraph_links,
+    lessons.bible_chapter_telegraph_jobs TO lessons_runtime;
+GRANT SELECT ON lessons.answer_attempt_reviews TO lessons_runtime;
+GRANT INSERT ON lessons.audit_outbox TO lessons_runtime;
+
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA lessons TO lessons_system;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA lessons TO lessons_runtime, lessons_system;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA lessons TO lessons_owner;
+
+-- Transfer all domain objects from the migration identity to the NOLOGIN owner.
+ALTER TABLE lessons.course_categories OWNER TO lessons_owner;
+ALTER TABLE lessons.courses OWNER TO lessons_owner;
+ALTER TABLE lessons.lessons OWNER TO lessons_owner;
+ALTER TABLE lessons.course_lessons OWNER TO lessons_owner;
+ALTER TABLE lessons.lesson_versions OWNER TO lessons_owner;
+ALTER TABLE lessons.lesson_questions OWNER TO lessons_owner;
+ALTER TABLE lessons.question_options OWNER TO lessons_owner;
+ALTER TABLE lessons.question_criteria OWNER TO lessons_owner;
+ALTER TABLE lessons.question_common_mistakes OWNER TO lessons_owner;
+ALTER TABLE lessons.bible_passages OWNER TO lessons_owner;
+ALTER TABLE lessons.question_bible_passages OWNER TO lessons_owner;
+ALTER TABLE lessons.course_enrollments OWNER TO lessons_owner;
+ALTER TABLE lessons.course_enrollment_lessons OWNER TO lessons_owner;
+ALTER TABLE lessons.lesson_enrollments OWNER TO lessons_owner;
+ALTER TABLE lessons.student_answers OWNER TO lessons_owner;
+ALTER TABLE lessons.student_answer_options OWNER TO lessons_owner;
+ALTER TABLE lessons.answer_attempts OWNER TO lessons_owner;
+ALTER TABLE lessons.answer_attempt_options OWNER TO lessons_owner;
+ALTER TABLE lessons.answer_attempt_reviews OWNER TO lessons_owner;
+ALTER TABLE lessons.bible_chapters OWNER TO lessons_owner;
+ALTER TABLE lessons.bible_chapter_telegraph_links OWNER TO lessons_owner;
+ALTER TABLE lessons.bible_chapter_telegraph_jobs OWNER TO lessons_owner;
+ALTER TABLE lessons.audit_outbox OWNER TO lessons_owner;
+
+ALTER FUNCTION lessons.allocate_course_run_number() OWNER TO lessons_owner;
+ALTER FUNCTION lessons.protect_published_lesson_version() OWNER TO lessons_owner;
+ALTER FUNCTION lessons.require_draft_question_parent() OWNER TO lessons_owner;
+ALTER FUNCTION lessons.protect_published_bible_passages() OWNER TO lessons_owner;
+ALTER FUNCTION lessons.validate_course_publication() OWNER TO lessons_owner;
+ALTER FUNCTION lessons.validate_course_lesson_link() OWNER TO lessons_owner;
+ALTER FUNCTION lessons.protect_course_run_snapshot() OWNER TO lessons_owner;
+ALTER FUNCTION lessons.protect_answer_attempt_snapshot() OWNER TO lessons_owner;
+ALTER FUNCTION lessons.protect_answer_attempt_options() OWNER TO lessons_owner;
+ALTER FUNCTION lessons.protect_answer_attempt_reviews() OWNER TO lessons_owner;
+ALTER FUNCTION lessons.current_student_id() OWNER TO lessons_owner;
+
+REVOKE ALL ON ALL TABLES IN SCHEMA lessons FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA lessons FROM PUBLIC;
+REVOKE CREATE ON SCHEMA lessons FROM PUBLIC, lessons_runtime, lessons_system;
+)
 );
 CREATE INDEX lessons_bible_telegraph_jobs_claim_idx
     ON lessons.bible_chapter_telegraph_jobs(status, available_at, id)
