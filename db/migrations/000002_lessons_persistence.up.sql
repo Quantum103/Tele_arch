@@ -708,28 +708,44 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, lessons
 AS $function$
 DECLARE
-    course_status text;
+    old_course_status text;
+    new_course_status text;
 BEGIN
-    SELECT status INTO course_status
-      FROM lessons.courses
-     WHERE id = CASE WHEN TG_OP = 'DELETE' THEN OLD.course_id ELSE NEW.course_id END
-     FOR UPDATE;
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        SELECT status INTO old_course_status
+          FROM lessons.courses
+         WHERE id = OLD.course_id
+         FOR UPDATE;
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') THEN
+        IF TG_OP = 'UPDATE' AND NEW.course_id = OLD.course_id THEN
+            new_course_status := old_course_status;
+        ELSE
+            SELECT status INTO new_course_status
+              FROM lessons.courses
+             WHERE id = NEW.course_id
+             FOR UPDATE;
+        END IF;
+    END IF;
 
-    IF course_status = 'published' THEN
-        IF TG_OP = 'DELETE' THEN
+    IF TG_OP = 'DELETE' THEN
+        IF old_course_status = 'published' THEN
             RAISE EXCEPTION 'published course lesson membership cannot be removed'
                 USING ERRCODE = '55000';
         END IF;
-        IF TG_OP = 'UPDATE' THEN
-            RAISE EXCEPTION 'published course lesson membership/order is append-only'
-                USING ERRCODE = '55000';
-        END IF;
+        RETURN OLD;
+    END IF;
+
+    IF TG_OP = 'UPDATE' AND (
+        old_course_status = 'published' OR new_course_status = 'published'
+    ) THEN
+        RAISE EXCEPTION 'published course lesson membership/order is append-only'
+            USING ERRCODE = '55000';
     END IF;
 
     -- Append is permitted for a published course: the lesson becomes
     -- student-visible after its first version is published. Existing enrollment
     -- snapshots remain pinned to their original lesson/version set.
-    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
 END
 $function$;
