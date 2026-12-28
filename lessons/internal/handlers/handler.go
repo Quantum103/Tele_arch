@@ -16,6 +16,7 @@ import (
  "github.com/Quantum103/Tele_arch/lessons/internal/domain"
  "github.com/Quantum103/Tele_arch/lessons/internal/bibletext"
  "github.com/Quantum103/Tele_arch/shared/pkg/servicehttp"
+	"github.com/Quantum103/Tele_arch/shared/pkg/rlscontext"
 )
 
 const maxStaffLoginBodyBytes int64 = 16 << 10
@@ -218,7 +219,13 @@ func(h *handlers)miniAppSession(next http.Handler)http.Handler{
   student,err:=h.users.GetByTelegramID(r.Context(),identity.TelegramID)
   if err!=nil||student.ID<=0{writeJSON(w,http.StatusUnauthorized,apiErrorResponse{Error:"unauthorized"});return}
   if student.AccountStatus!="active"{writeJSON(w,http.StatusForbidden,apiErrorResponse{Error:"account_inactive"});return}
-  ctx:=context.WithValue(r.Context(),miniAppStudentKey{},student)
+  if strings.TrimSpace(student.RLSContextToken)=="" {
+   h.logger.Error("User Service did not provide the signed Lessons database context")
+   writeJSON(w,http.StatusServiceUnavailable,apiErrorResponse{Error:"student_database_context_unavailable"})
+   return
+  }
+  ctx:=rlscontext.WithToken(r.Context(),student.RLSContextToken)
+  ctx=context.WithValue(ctx,miniAppStudentKey{},student)
   next.ServeHTTP(w,r.WithContext(ctx))
  })
 }
