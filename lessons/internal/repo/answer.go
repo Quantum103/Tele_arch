@@ -22,8 +22,8 @@ func NewAnswerRepository(pool *pgxpool.Pool) *AnswerRepository {
 
 // NewAnswerRepositoryWithPools uses runtime by default; AI worker updates opt
 // into the trusted system role explicitly after entering the internal worker path.
-func NewAnswerRepositoryWithPools(studentPool, systemPool *pgxpool.Pool) *AnswerRepository {
-	return &AnswerRepository{pool: newScopedPoolWithPools(studentPool, systemPool)}
+func NewAnswerRepositoryWithPools(studentPool, systemPool *pgxpool.Pool, issuers ...StudentRLSContextIssuer) *AnswerRepository {
+	return &AnswerRepository{pool: newScopedPoolWithPools(studentPool, systemPool, issuers...)}
 }
 
 type SaveTextAnswerParams = domain.SaveTextAnswerParams
