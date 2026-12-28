@@ -48,6 +48,22 @@ The eight table names below are the complete set of direct PostgreSQL relation n
 
 There are no direct Auth SQL references to `public.staff_audit_events`. That is a separate User Service request-audit table, not a synonym for `audit_events`.
 
+
+### Constraints and relations expected by the code (not verified DDL)
+
+The current source implies the following relational shape. These are **application assumptions**, not evidence that the constraints/indexes currently exist:
+
+- **`staff_accounts`:** stable `id` key; `email` is compared case-insensitively (`lower(email)=lower($1)`) and duplicate case-insensitive matches cause login to fail closed. Provisioning normalizes new emails to lowercase. The login query limits results to two rows as a duplicate detector. The code expects the account lifecycle values `active` and `inactive`, and integer `auth_version` to invalidate outstanding challenges/session expectations.
+- **`staff_roles`:** `id` key and `role_code` text. Application behavior expects the codes `administrator` and `curator`; the administrator lookup expects a single logical role row. A unique constraint/index on `role_code` would enforce that assumption, but this report cannot confirm one.
+- **`staff_role_assignments`:** `staff_id` references the account identity and `role_id` references the role catalogue; `revoked_at IS NULL` defines an active assignment. User Service also writes `granted_by_staff_id`. Its grant path uses `ON CONFLICT DO NOTHING`, and its revoke path expects to find one active assignment for a staff/role pair. The exact foreign keys and partial/unique index supporting those assumptions are unknown without migrations.
+- **`staff_sessions`:** `staff_id` relates a session to an account; queries locate sessions by `token_hash` and require that digest to identify the session being authenticated/revoked. The row contains a separate `csrf_token_hash`, expiry/revocation/last-seen/MFA timestamps, user-agent and IP metadata. A uniqueness/index constraint for `token_hash` is a likely operational requirement but is not verified.
+- **`staff_mfa_challenges`:** challenge digest, account ID, `auth_version`, type, expiry, attempt count, consumption state and optional pending encrypted secret are expected. Completion checks that the challenge version still matches the account version, so credential version changes invalidate old challenges. The digest must resolve to one challenge for the one-time consume flow.
+- **`staff_mfa_recovery_codes`:** stores multiple `code_hash` values per account. Successful recovery deletes the matching hash; replacement deletes all prior rows for the account before inserting the replacement set. A per-code uniqueness/index constraint is likely required for efficient and unambiguous single-use consumption, but is not evidenced by current DDL.
+- **`staff_mfa_device_rotations`:** a rotation has an account ID, status, encrypted pending secret, expiry, attempts, and completion time. Code expects to identify pending/unexpired rows, cap attempts, and null the pending ciphertext when completed/cancelled/expired. The `id` path value identifies one rotation.
+- **`audit_events`:** expected columns include `actor_staff_id`, `action`, `entity_type`, `entity_id`, `details`, and `created_at`; `details` is consumed/produced as JSONB. Auth's cooldown query filters by actor, action, and creation timestamp.
+
+The adapter relies on PostgreSQL to enforce row identity, referential integrity, uniqueness, and type/nullability rules; it does not recreate or comprehensively validate those constraints in application code. Since `db/migrations/` currently contains only its placeholder, none of the inferred constraints above can be asserted as installed.
+
 ## 3. CRUD matrix and code-level field expectations
 
 ### `public.staff_accounts` — SELECT / INSERT / UPDATE
