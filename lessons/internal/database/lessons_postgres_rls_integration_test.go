@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -248,4 +249,204 @@ func signStudentContext(
 		t.Fatalf("sign student context: %v", err)
 	}
 	return token
+}
+
+
+// TestLessonsPublishedSnapshotsAndCourseInvariants exercises real database
+// triggers/constraints against a disposable migrated database. It needs only
+// the system pool because the assertions target authoring and immutable records.
+func TestLessonsPublishedSnapshotsAndCourseInvariants(t *testing.T) {
+	systemURL := strings.TrimSpace(os.Getenv("LESSONS_TEST_SYSTEM_DATABASE_URL"))
+	if systemURL == "" {
+		t.Skip("LESSONS_TEST_SYSTEM_DATABASE_URL is required for Lessons schema integration tests")
+	}
+	cfg, err := pgxpool.ParseConfig(systemURL)
+	if err != nil {
+		t.Fatalf("parse system database URL: %v", err)
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("open lessons_system pool: %v", err)
+	}
+	defer pool.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := pool.Ping(ctx); err != nil {
+		t.Fatalf("ping lessons_system: %v", err)
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("begin disposable invariant transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
+	var categoryID, courseID, lessonID, firstVersionID, secondVersionID int64
+	var sortOrder int
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(max(sort_order), 0) + 1 FROM lessons.course_categories
+	`).Scan(&sortOrder); err != nil {
+		t.Fatalf("allocate category ordering: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.course_categories(title, sort_order, is_default)
+		VALUES ($1, $2, false)
+		RETURNING id
+	`, "C3-C integration "+suffix, sortOrder).Scan(&categoryID); err != nil {
+		t.Fatalf("insert disposable category: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.courses(category_id, slug, title, status)
+		VALUES ($1, $2, $3, 'draft')
+		RETURNING id
+	`, categoryID, "c3c-integration-"+suffix, "C3-C immutable snapshots").Scan(&courseID); err != nil {
+		t.Fatalf("insert disposable course: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.lessons DEFAULT VALUES RETURNING id
+	`).Scan(&lessonID); err != nil {
+		t.Fatalf("insert lesson identity: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.lesson_versions(lesson_id, version_number, title, status)
+		VALUES ($1, 1, 'Version one', 'draft')
+		RETURNING id
+	`, lessonID).Scan(&firstVersionID); err != nil {
+		t.Fatalf("insert first draft version: %v", err)
+	}
+	var firstQuestionID int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.lesson_questions(lesson_version_id, question_number, prompt, answer_type)
+		VALUES ($1, 1, 'Question one', 'free_text')
+		RETURNING id
+	`, firstVersionID).Scan(&firstQuestionID); err != nil {
+		t.Fatalf("insert first draft question: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE lessons.lesson_versions SET status = 'published' WHERE id = $1
+	`, firstVersionID); err != nil {
+		t.Fatalf("publish valid lesson version: %v", err)
+	}
+
+	expectSavepointFailure(t, ctx, tx, "published_question_immutable", `
+		UPDATE lessons.lesson_questions SET prompt = 'tampered' WHERE id = $1
+	`, firstQuestionID)
+	expectSavepointFailure(t, ctx, tx, "published_version_immutable", `
+		UPDATE lessons.lesson_versions SET title = 'tampered' WHERE id = $1
+	`, firstVersionID)
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO lessons.course_lessons(course_id, lesson_id, position)
+		VALUES ($1, $2, 1)
+	`, courseID, lessonID); err != nil {
+		t.Fatalf("link first lesson to draft course: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO lessons.lessons DEFAULT VALUES
+	`); err != nil {
+		t.Fatalf("insert second lesson identity: %v", err)
+	}
+	var secondLessonID int64
+	if err := tx.QueryRow(ctx, `SELECT max(id) FROM lessons.lessons`).Scan(&secondLessonID); err != nil {
+		t.Fatalf("read second lesson identity: %v", err)
+	}
+	expectSavepointFailure(t, ctx, tx, "duplicate_course_position", `
+		INSERT INTO lessons.course_lessons(course_id, lesson_id, position)
+		VALUES ($1, $2, 1)
+	`, courseID, secondLessonID)
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE lessons.courses SET status = 'published' WHERE id = $1
+	`, courseID); err != nil {
+		t.Fatalf("publish structurally valid course: %v", err)
+	}
+	expectSavepointFailure(t, ctx, tx, "published_course_delete", `
+		DELETE FROM lessons.courses WHERE id = $1
+	`, courseID)
+
+	const externalStudentID int64 = 9876543210123
+	var courseEnrollmentID int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.course_enrollments(student_id, course_id, run_number, mode, status)
+		VALUES ($1, $2, 1, 'ai', 'in_progress')
+		RETURNING id
+	`, externalStudentID, courseID).Scan(&courseEnrollmentID); err != nil {
+		t.Fatalf("insert course enrollment: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO lessons.course_enrollment_lessons(course_enrollment_id, lesson_id, lesson_version_id, position)
+		VALUES ($1, $2, $3, 1)
+	`, courseEnrollmentID, lessonID, firstVersionID); err != nil {
+		t.Fatalf("pin first lesson version in course enrollment: %v", err)
+	}
+	expectSavepointFailure(t, ctx, tx, "course_run_snapshot_immutable", `
+		UPDATE lessons.course_enrollment_lessons
+		SET lesson_version_id = $1
+		WHERE course_enrollment_id = $2 AND lesson_id = $3
+	`, firstVersionID+1, courseEnrollmentID, lessonID)
+
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.lesson_versions(lesson_id, version_number, title, status)
+		VALUES ($1, 2, 'Version two', 'draft')
+		RETURNING id
+	`, lessonID).Scan(&secondVersionID); err != nil {
+		t.Fatalf("insert second draft version: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO lessons.lesson_questions(lesson_version_id, question_number, prompt, answer_type)
+		VALUES ($1, 1, 'Question one revised', 'free_text')
+	`, secondVersionID); err != nil {
+		t.Fatalf("insert question in second draft: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE lessons.lesson_versions
+		SET status = 'archived', updated_at = clock_timestamp()
+		WHERE id = $1
+	`, firstVersionID); err != nil {
+		t.Fatalf("archive first lesson version: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE lessons.lesson_versions
+		SET status = 'published'
+		WHERE id = $1
+	`, secondVersionID); err != nil {
+		t.Fatalf("publish second lesson version: %v", err)
+	}
+	var pinnedVersionID int64
+	if err := tx.QueryRow(ctx, `
+		SELECT lesson_version_id
+		FROM lessons.course_enrollment_lessons
+		WHERE course_enrollment_id = $1 AND lesson_id = $2
+	`, courseEnrollmentID, lessonID).Scan(&pinnedVersionID); err != nil {
+		t.Fatalf("read pinned lesson snapshot: %v", err)
+	}
+	if pinnedVersionID != firstVersionID {
+		t.Fatalf("existing course run changed lesson version from %d to %d", firstVersionID, pinnedVersionID)
+	}
+	expectSavepointFailure(t, ctx, tx, "archived_version_delete", `
+		DELETE FROM lessons.lesson_versions WHERE id = $1
+	`, firstVersionID)
+
+	// Roll back the fixture transaction; none of the disposable rows survive.
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("rollback disposable invariant transaction: %v", err)
+	}
+}
+
+func expectSavepointFailure(t *testing.T, ctx context.Context, tx pgx.Tx, name, statement string, args ...any) {
+	t.Helper()
+	if _, err := tx.Exec(ctx, "SAVEPOINT "+name); err != nil {
+		t.Fatalf("create savepoint %s: %v", name, err)
+	}
+	if _, err := tx.Exec(ctx, statement, args...); err == nil {
+		_ = tx.RollbackTo(ctx, name)
+		t.Fatalf("statement unexpectedly succeeded; expected database invariant %s", name)
+	}
+	if _, err := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT "+name); err != nil {
+		t.Fatalf("recover from expected database error at %s: %v", name, err)
+	}
+	if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT "+name); err != nil {
+		t.Fatalf("release savepoint %s: %v", name, err)
+	}
 }
