@@ -26,7 +26,7 @@ type BiblePassage = domain.BiblePassage
 type LessonQuestion = domain.LessonQuestion
 
 func (r *ContentRepository) ListPublishedLessonsByCourse(ctx context.Context, courseSlug string) ([]PublishedLesson, error) {
-	const staffQuery = `
+	const query = `
 		SELECT c.title, l.id, lv.id, lv.version_number, cl.position, lv.title, lv.published_at
 		FROM lessons.courses c
 		JOIN lessons.course_lessons cl ON cl.course_id = c.id
@@ -84,7 +84,7 @@ func (r *ContentRepository) listQuestionsForVersion(ctx context.Context, lessonV
 		return nil, ErrInvalidInput
 	}
 
-	const query = `
+	const staffQuery = `
 		SELECT
 			q.id,
 			q.lesson_version_id,
