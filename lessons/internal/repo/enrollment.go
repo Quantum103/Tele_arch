@@ -55,8 +55,8 @@ func (r *EnrollmentRepository) Start(ctx context.Context, params StartEnrollment
 		var validCourseEnrollmentID int64
 		if err := tx.QueryRow(ctx, `
 			SELECT ce.id
-			FROM course_enrollments ce
-			JOIN course_enrollment_lessons cel ON cel.course_enrollment_id = ce.id
+			FROM lessons.course_enrollments ce
+			JOIN lessons.course_enrollment_lessons cel ON cel.course_enrollment_id = ce.id
 			WHERE ce.id = $1
 			  AND ce.student_id = $2
 			  AND ce.mode = $3
@@ -74,7 +74,7 @@ func (r *EnrollmentRepository) Start(ctx context.Context, params StartEnrollment
 		var published bool
 		if err := tx.QueryRow(ctx, `
 			SELECT EXISTS (
-				SELECT 1 FROM lesson_versions
+				SELECT 1 FROM lessons.lesson_versions
 				WHERE id = $1 AND lesson_id = $2 AND status = 'published'
 			)
 		`, params.LessonVersionID, params.LessonID).Scan(&published); err != nil {
@@ -86,7 +86,7 @@ func (r *EnrollmentRepository) Start(ctx context.Context, params StartEnrollment
 	}
 
 	_, err = tx.Exec(ctx, `
-		INSERT INTO lesson_enrollments (
+		INSERT INTO lessons.lesson_enrollments (
 			student_id, lesson_id, lesson_version_id, course_enrollment_id, mode,
 			status, started_at, last_activity_at
 		)
@@ -103,7 +103,7 @@ func (r *EnrollmentRepository) Start(ctx context.Context, params StartEnrollment
 			SELECT id, student_id, lesson_id, lesson_version_id, course_enrollment_id, mode,
 			       current_question_id, status, started_at, completed_at,
 			       last_activity_at, created_at, updated_at
-			FROM lesson_enrollments
+			FROM lessons.lesson_enrollments
 			WHERE student_id = $1 AND course_enrollment_id = $2 AND lesson_version_id = $3
 			FOR UPDATE
 		`, params.StudentID, params.CourseEnrollmentID, params.LessonVersionID))
@@ -112,7 +112,7 @@ func (r *EnrollmentRepository) Start(ctx context.Context, params StartEnrollment
 			SELECT id, student_id, lesson_id, lesson_version_id, course_enrollment_id, mode,
 			       current_question_id, status, started_at, completed_at,
 			       last_activity_at, created_at, updated_at
-			FROM lesson_enrollments
+			FROM lessons.lesson_enrollments
 			WHERE student_id = $1 AND lesson_version_id = $2 AND mode = $3
 			  AND course_enrollment_id IS NULL
 			FOR UPDATE
@@ -136,7 +136,7 @@ func (r *EnrollmentRepository) GetByStudentAndVersion(ctx context.Context, stude
 		SELECT id, student_id, lesson_id, lesson_version_id, course_enrollment_id, mode,
 		       current_question_id, status, started_at, completed_at,
 		       last_activity_at, created_at, updated_at
-		FROM lesson_enrollments
+		FROM lessons.lesson_enrollments
 		WHERE student_id = $1 AND lesson_version_id = $2 AND mode = $3
 	`, studentID, lessonVersionID, mode))
 	if err != nil {
