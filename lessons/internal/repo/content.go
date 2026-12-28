@@ -26,7 +26,7 @@ type BiblePassage = domain.BiblePassage
 type LessonQuestion = domain.LessonQuestion
 
 func (r *ContentRepository) ListPublishedLessonsByCourse(ctx context.Context, courseSlug string) ([]PublishedLesson, error) {
-	const query = `
+	const staffQuery = `
 		SELECT c.title, l.id, lv.id, lv.version_number, cl.position, lv.title, lv.published_at
 		FROM lessons.courses c
 		JOIN lessons.course_lessons cl ON cl.course_id = c.id
@@ -153,7 +153,62 @@ func (r *ContentRepository) listQuestionsForVersion(ctx context.Context, lessonV
 		ORDER BY q.question_number
 	`
 
-	rows, err := r.pool.Query(ctx, query, lessonVersionID, includeDraft)
+	const studentQuery = `
+		SELECT
+			q.id,
+			q.lesson_version_id,
+			q.question_number,
+			q.prompt,
+			''::text AS expected_answer,
+			q.answer_type,
+			NULL::text AS expected_explanation,
+			q.note,
+			'[]'::jsonb AS criteria,
+			COALESCE((
+				SELECT jsonb_agg(
+					jsonb_build_object(
+						'id', o.id,
+						'key', o.option_key,
+						'text', o.option_text
+					) ORDER BY o.sort_order
+				)
+				FROM lessons.question_options o
+				WHERE o.question_id = q.id
+			), '[]'::jsonb) AS options,
+			'[]'::jsonb AS common_mistakes,
+			COALESCE((
+				SELECT jsonb_agg(
+					jsonb_build_object(
+						'id', passage.id,
+						'book_name', passage.book_name,
+						'chapter', passage.chapter,
+						'start_verse', passage.start_verse,
+						'end_verse', passage.end_verse,
+						'translation_name', passage.translation_name,
+						'passage_text', passage.passage_text,
+						'source_note', passage.source_note
+					) ORDER BY link.sort_order
+				)
+				FROM lessons.question_bible_passages link
+				JOIN lessons.bible_passages passage ON passage.id = link.passage_id
+				WHERE link.question_id = q.id
+			), '[]'::jsonb) AS bible_passages,
+			q.created_at,
+			q.updated_at
+		FROM lessons.lesson_questions q
+		JOIN lessons.lesson_versions lv ON lv.id = q.lesson_version_id
+		WHERE q.lesson_version_id = $1 AND lv.status IN ('published', 'archived')
+		ORDER BY q.question_number
+	`
+
+	query := studentQuery
+	args := []any{lessonVersionID}
+	if includeDraft {
+		query = staffQuery
+		args = []any{lessonVersionID, true}
+	}
+
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, mapDatabaseError("получить вопросы версии урока", err)
 	}
