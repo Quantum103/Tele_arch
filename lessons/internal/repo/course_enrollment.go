@@ -60,6 +60,17 @@ func (r *CourseEnrollmentRepository) Start(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Acquire the student/course lock in its own statement before reading
+	// MAX(run_number). This avoids READ COMMITTED snapshot races when another
+	// transaction is creating the same student's run concurrently.
+	if _, err := tx.Exec(ctx, `
+		SELECT pg_catalog.pg_advisory_xact_lock(
+			pg_catalog.hashtextextended($1::text || ':' || $2::text, 0)
+		)
+	`, studentID, courseID); err != nil {
+		return domain.CourseEnrollmentProgress{}, mapDatabaseError("заблокировать запуск курса", err)
+	}
+
 	active, activeErr := scanCourseEnrollment(tx.QueryRow(ctx, courseEnrollmentSelect+`
 		WHERE ce.student_id = $1
 		  AND ce.status IN ('in_progress', 'awaiting_curator')
@@ -197,7 +208,7 @@ func (r *CourseEnrollmentRepository) Start(
 
 	var lessonCount, readyLessonCount int
 	if err := tx.QueryRow(ctx, `
-		SELECT count(cl.lesson_id)::INTEGER,
+		SELECT count(lv.id)::INTEGER,
 		       count(lv.id) FILTER (
 		           WHERE lv.id IS NOT NULL
 		             AND EXISTS (
