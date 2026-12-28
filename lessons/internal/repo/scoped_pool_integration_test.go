@@ -68,11 +68,14 @@ func TestSignedRLSContextDoesNotLeakAcrossPooledTransactions(t *testing.T) {
 		t.Fatalf("begin signed student transaction: %v", err)
 	}
 	var token, unsignedStudent, unsignedTelegram string
+	var transactionID int64
+	var backendPID int32
 	if err := tx.QueryRow(ctx, `
 		SELECT COALESCE(current_setting('app.rls_context', true), ''),
 		       COALESCE(current_setting('app.rls_student_id', true), ''),
-		       COALESCE(current_setting('app.rls_telegram_id', true), '')
-	`).Scan(&token, &unsignedStudent, &unsignedTelegram); err != nil {
+		       COALESCE(current_setting('app.rls_telegram_id', true), ''),
+		       txid_current(), pg_backend_pid()
+	`).Scan(&token, &unsignedStudent, &unsignedTelegram, &transactionID, &backendPID); err != nil {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("inspect signed student context inside transaction: %v", err)
 	}
@@ -80,7 +83,7 @@ func TestSignedRLSContextDoesNotLeakAcrossPooledTransactions(t *testing.T) {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("signed context not set transaction-locally: got %q", token)
 	}
-	if issuer.studentID != 701 || issuer.transactionID <= 0 || issuer.backendPID != backendPID {
+	if issuer.studentID != 701 || issuer.transactionID != transactionID || issuer.backendPID != backendPID {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("issuer did not receive transaction-bound student claims: %+v", issuer)
 	}
