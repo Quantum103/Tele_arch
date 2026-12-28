@@ -42,7 +42,7 @@ func run()error{
  notificationClient,err:=clients.NewNotificationClient(cfg.NotificationsServiceURL,cfg.UserServiceToken,httpClient)
  if err!=nil{return fmt.Errorf("configure Notifications Service client: %w",err)}
 
- catalogRepo:=repository.NewCatalogRepository(systemPool)
+ catalogRepo:=repository.NewCatalogRepositoryWithPools(runtimePool,systemPool)
  contentRepo:=repository.NewContentRepository(runtimePool)
  enrollmentRepo:=repository.NewEnrollmentRepositoryWithPools(runtimePool,systemPool)
  enrollmentRepo.SetCompletionNotifier(notificationClient)
