@@ -133,7 +133,7 @@ func enqueueLessonVersionBibleChapters(ctx context.Context, tx pgx.Tx, versionID
 
 	for _, key := range keys {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO lessons.bible_chapter_telegraph_jobs (translation_code, book_id, chapter_number)
+			INSERT INTO lessons.bible_chapter_telegraph_jobs AS existing (translation_code, book_id, chapter_number)
 			VALUES ('synodal', $1, $2)
 			ON CONFLICT (translation_code, book_id, chapter_number) DO UPDATE
 			SET status = 'queued',
@@ -144,7 +144,7 @@ func enqueueLessonVersionBibleChapters(ctx context.Context, tx pgx.Tx, versionID
 			    last_error = NULL,
 			    completed_at = NULL,
 			    updated_at = now()
-			WHERE bible_chapter_telegraph_jobs.status = 'completed'
+			WHERE existing.status IN ('completed', 'failed')
 		`, key.bookID, key.chapter)
 		if err != nil {
 			return mapDatabaseError("поставить главу опубликованного урока в очередь Telegraph", err)
