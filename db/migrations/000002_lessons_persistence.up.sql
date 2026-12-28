@@ -1105,7 +1105,26 @@ GRANT SELECT, INSERT, UPDATE ON lessons.bible_chapters, lessons.bible_chapter_te
 GRANT SELECT ON lessons.answer_attempt_reviews TO lessons_runtime;
 GRANT INSERT ON lessons.audit_outbox TO lessons_runtime;
 
-GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA lessons TO lessons_system;
+-- The transitional system role is selected explicitly by authorized repository
+-- paths. Grant DML only; do not grant TRUNCATE, REFERENCES, or TRIGGER.
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+    lessons.course_categories, lessons.courses, lessons.lessons, lessons.course_lessons,
+    lessons.lesson_versions, lessons.lesson_questions, lessons.question_options,
+    lessons.question_criteria, lessons.question_common_mistakes,
+    lessons.bible_passages, lessons.question_bible_passages
+TO lessons_system;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+    lessons.course_enrollments, lessons.course_enrollment_lessons,
+    lessons.lesson_enrollments, lessons.student_answers, lessons.student_answer_options,
+    lessons.answer_attempts, lessons.answer_attempt_options, lessons.answer_attempt_reviews
+TO lessons_system;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+    lessons.bible_chapters, lessons.bible_chapter_telegraph_links,
+    lessons.bible_chapter_telegraph_jobs
+TO lessons_system;
+GRANT SELECT, INSERT, UPDATE ON lessons.audit_outbox TO lessons_system;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA lessons TO lessons_runtime, lessons_system;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA lessons TO lessons_owner;
 
