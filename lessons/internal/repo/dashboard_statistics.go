@@ -23,14 +23,14 @@ func(r *DashboardStatisticsRepository)AddLearningAnalytics(ctx context.Context,s
  err:=r.pool.QueryRow(ctx,`
  WITH latest_runs AS (
   SELECT DISTINCT ON(student_id,course_id) id,student_id,course_id,mode,status
-  FROM course_enrollments WHERE student_id=ANY($1::bigint[])
+  FROM lessons.course_enrollments WHERE student_id=ANY($1::bigint[])
   ORDER BY student_id,course_id,run_number DESC,id DESC
  )
  SELECT count(DISTINCT lr.student_id) FILTER(WHERE lr.status='in_progress'),
         count(DISTINCT le.student_id) FILTER(WHERE le.status='completed'),
         count(DISTINCT lr.student_id) FILTER(WHERE lr.status='completed'),
         count(*) FILTER(WHERE lr.mode='ai'),count(*) FILTER(WHERE lr.mode='curator')
- FROM latest_runs lr LEFT JOIN lesson_enrollments le ON le.course_enrollment_id=lr.id
+ FROM latest_runs lr LEFT JOIN lessons.lesson_enrollments le ON le.course_enrollment_id=lr.id
  `,studentIDs).Scan(&active,&completedLessons,&completedCourses,&aiRuns,&curatorRuns)
  if err!=nil{return mapDatabaseError("получить сводную аналитику обучения",err)}
  stats.Learning.ActiveParticipants=active
@@ -47,15 +47,15 @@ func(r *DashboardStatisticsRepository)AddLearningAnalytics(ctx context.Context,s
  rows,err:=r.pool.Query(ctx,`
  WITH latest_runs AS (
   SELECT DISTINCT ON(student_id,course_id) id,student_id,course_id
-  FROM course_enrollments WHERE student_id=ANY($1::bigint[])
+  FROM lessons.course_enrollments WHERE student_id=ANY($1::bigint[])
   ORDER BY student_id,course_id,run_number DESC,id DESC
  ), progress AS (
   SELECT lr.course_id,c.title,count(DISTINCT lr.student_id)::bigint participants,
          count(cel.lesson_id)::bigint total_lessons,
          count(cel.lesson_id) FILTER(WHERE le.status='completed')::bigint completed_lessons
-  FROM latest_runs lr JOIN courses c ON c.id=lr.course_id
-  JOIN course_enrollment_lessons cel ON cel.course_enrollment_id=lr.id
-  LEFT JOIN lesson_enrollments le ON le.course_enrollment_id=lr.id AND le.lesson_id=cel.lesson_id
+  FROM latest_runs lr JOIN lessons.courses c ON c.id=lr.course_id
+  JOIN lessons.course_enrollment_lessons cel ON cel.course_enrollment_id=lr.id
+  LEFT JOIN lessons.lesson_enrollments le ON le.course_enrollment_id=lr.id AND le.lesson_id=cel.lesson_id
        AND le.lesson_version_id=cel.lesson_version_id
   GROUP BY lr.course_id,c.title
  )
@@ -74,7 +74,7 @@ func(r *DashboardStatisticsRepository)AddLearningAnalytics(ctx context.Context,s
  series,err:=r.pool.Query(ctx,`
  SELECT to_char(day,'YYYY-MM-DD'),to_char(day,'DD.MM'),to_char(day,'DD.MM.YYYY'),count(le.id)::bigint
  FROM generate_series((now() AT TIME ZONE $2)::date-13,(now() AT TIME ZONE $2)::date,interval '1 day') day
- LEFT JOIN lesson_enrollments le ON le.completed_at >= (day AT TIME ZONE $2)
+ LEFT JOIN lessons.lesson_enrollments le ON le.completed_at >= (day AT TIME ZONE $2)
   AND le.completed_at < ((day+interval '1 day') AT TIME ZONE $2)
   AND le.student_id=ANY($1::bigint[]) AND le.status='completed'
  GROUP BY day ORDER BY day
