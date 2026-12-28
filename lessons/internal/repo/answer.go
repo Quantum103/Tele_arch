@@ -53,7 +53,7 @@ func (r *AnswerRepository) MarkAttemptRunning(ctx context.Context, attemptID int
 		return ErrInvalidInput
 	}
 	tag, err := r.pool.Exec(ctx, `
-		UPDATE answer_attempts
+		UPDATE lessons.answer_attempts
 		SET processing_status = 'running'
 		WHERE id = $1 AND processing_status = 'pending'
 	`, attemptID)
@@ -86,7 +86,7 @@ func (r *AnswerRepository) CompleteEvaluation(ctx context.Context, params Evalua
 	}
 
 	tag, err := r.pool.Exec(ctx, `
-		UPDATE answer_attempts
+		UPDATE lessons.answer_attempts
 		SET processing_status = 'completed',
 		    evaluation_result = $2,
 		    explanation = $3,
@@ -121,7 +121,7 @@ func (r *AnswerRepository) FailAttempt(ctx context.Context, params AttemptFailur
 	}
 
 	tag, err := r.pool.Exec(ctx, `
-		UPDATE answer_attempts
+		UPDATE lessons.answer_attempts
 		SET processing_status = 'failed',
 		    provider = $2,
 		    model = $3,
@@ -152,10 +152,10 @@ func (r *AnswerRepository) ListAttemptHistory(ctx context.Context, studentID, en
 		       aa.provider, aa.model, aa.duration_ms, aa.error_code,
 		       aa.created_at, aa.completed_at,
 		       review.decision, review.feedback, review.reviewed_at
-		FROM answer_attempts aa
-		JOIN lesson_enrollments le
+		FROM lessons.answer_attempts aa
+		JOIN lessons.lesson_enrollments le
 		  ON le.id = aa.enrollment_id AND le.lesson_version_id = aa.lesson_version_id
-		LEFT JOIN answer_attempt_reviews review ON review.answer_attempt_id = aa.id
+		LEFT JOIN lessons.answer_attempt_reviews review ON review.answer_attempt_id = aa.id
 		WHERE le.student_id = $1 AND le.id = $2 AND aa.question_id = $3
 		ORDER BY aa.created_at DESC, aa.id DESC
 	`, studentID, enrollmentID, questionID)
@@ -234,7 +234,7 @@ func (r *AnswerRepository) ListAttemptHistory(ctx context.Context, studentID, en
 func (r *AnswerRepository) checkAttemptState(ctx context.Context, attemptID int64) error {
 	ctx = withSystemAccess(ctx)
 	var state string
-	err := r.pool.QueryRow(ctx, `SELECT processing_status FROM answer_attempts WHERE id = $1`, attemptID).Scan(&state)
+	err := r.pool.QueryRow(ctx, `SELECT processing_status FROM lessons.answer_attempts WHERE id = $1`, attemptID).Scan(&state)
 	if err == pgx.ErrNoRows {
 		return ErrNotFound
 	}
