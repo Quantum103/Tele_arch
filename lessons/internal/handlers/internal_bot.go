@@ -5,7 +5,7 @@ import (
  "net/http"
  "context"
  "github.com/Quantum103/Tele_arch/lessons/internal/clients"
- "github.com/Quantum103/Tele_arch/shared/pkg/rlscontext"
+ "github.com/Quantum103/Tele_arch/lessons/internal/rlscontext"
   "github.com/Quantum103/Tele_arch/lessons/internal/service"
  "strconv"
  "strings"
