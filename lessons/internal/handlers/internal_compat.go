@@ -3,11 +3,9 @@ package handlers
 import (
 	"net/http"
 	"strconv"
-	"context"
 	"strings"
 
 	"github.com/Quantum103/Tele_arch/lessons/internal/domain"
-	"github.com/Quantum103/Tele_arch/lessons/internal/clients"
 	"github.com/Quantum103/Tele_arch/shared/pkg/rlscontext"
 )
 
