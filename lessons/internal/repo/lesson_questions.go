@@ -14,7 +14,7 @@ func (r *CatalogRepository) ListQuestionsForStaffVersion(ctx context.Context, le
 	if lessonVersionID <= 0 {
 		return nil, ErrInvalidInput
 	}
-	return NewContentRepository(r.pool).ListQuestionsForStaffVersion(ctx, lessonVersionID)
+	return NewContentRepository(r.systemPool).ListQuestionsForStaffVersion(ctx, lessonVersionID)
 }
 
 func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, params domain.CreateQuestionParams) (domain.LessonQuestion, error) {
@@ -29,7 +29,7 @@ func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, par
 		return domain.LessonQuestion{}, err
 	}
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return domain.LessonQuestion{}, mapDatabaseError("начать транзакцию создания вопроса", err)
 	}
@@ -213,7 +213,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 		return domain.LessonQuestion{}, err
 	}
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return domain.LessonQuestion{}, mapDatabaseError("начать изменение вопроса", err)
 	}
