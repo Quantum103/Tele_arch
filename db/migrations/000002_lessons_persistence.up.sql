@@ -269,6 +269,7 @@ CREATE TABLE lessons.student_answers (
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     CONSTRAINT lessons_student_answers_enrollment_question_uq UNIQUE (enrollment_id, question_id),
     CONSTRAINT lessons_student_answers_id_scope_uq UNIQUE (id, enrollment_id, lesson_version_id, question_id),
+    CONSTRAINT lessons_student_answers_id_question_uq UNIQUE (id, question_id),
     CONSTRAINT lessons_student_answers_enrollment_version_fk
         FOREIGN KEY (enrollment_id, lesson_version_id)
         REFERENCES lessons.lesson_enrollments(id, lesson_version_id)
@@ -745,7 +746,7 @@ BEGIN
 END
 $function$;
 CREATE TRIGGER lessons_answer_attempt_options_immutable
-    BEFORE UPDATE OR DELETE ON lessons.answer_attempt_options
+    BEFORE UPDATE ON lessons.answer_attempt_options
     FOR EACH ROW EXECUTE FUNCTION lessons.protect_answer_attempt_options();
 
 CREATE FUNCTION lessons.protect_answer_attempt_reviews()
@@ -758,7 +759,7 @@ BEGIN
 END
 $function$;
 CREATE TRIGGER lessons_answer_attempt_reviews_immutable
-    BEFORE UPDATE OR DELETE ON lessons.answer_attempt_reviews
+    BEFORE UPDATE ON lessons.answer_attempt_reviews
     FOR EACH ROW EXECUTE FUNCTION lessons.protect_answer_attempt_reviews();
 
 CREATE FUNCTION lessons.current_student_id()
@@ -911,8 +912,8 @@ CREATE POLICY lessons_student_answer_options_student_scope ON lessons.student_an
         SELECT 1
           FROM lessons.student_answers answer
           JOIN lessons.lesson_enrollments enrollment ON enrollment.id = answer.enrollment_id
-         WHERE answer.id = answer_id
-           AND answer.question_id = question_id
+         WHERE answer.id = lessons.student_answer_options.answer_id
+           AND answer.question_id = lessons.student_answer_options.question_id
            AND enrollment.student_id = lessons.current_student_id()
     ))
     WITH CHECK (EXISTS (
@@ -947,8 +948,8 @@ CREATE POLICY lessons_answer_attempt_options_student_scope ON lessons.answer_att
         SELECT 1
           FROM lessons.answer_attempts attempt
           JOIN lessons.lesson_enrollments enrollment ON enrollment.id = attempt.enrollment_id
-         WHERE attempt.id = attempt_id
-           AND attempt.question_id = question_id
+         WHERE attempt.id = lessons.answer_attempt_options.attempt_id
+           AND attempt.question_id = lessons.answer_attempt_options.question_id
            AND enrollment.student_id = lessons.current_student_id()
     ))
     WITH CHECK (EXISTS (
@@ -987,11 +988,14 @@ GRANT SELECT ON
 TO lessons_runtime;
 
 GRANT SELECT, INSERT, UPDATE ON
-    lessons.course_enrollments, lessons.course_enrollment_lessons,
-    lessons.lesson_enrollments, lessons.student_answers, lessons.student_answer_options,
-    lessons.answer_attempts, lessons.answer_attempt_options, lessons.bible_chapters,
-    lessons.bible_chapter_telegraph_links, lessons.bible_chapter_telegraph_jobs
+    lessons.course_enrollments, lessons.lesson_enrollments, lessons.student_answers
 TO lessons_runtime;
+GRANT SELECT, INSERT ON
+    lessons.course_enrollment_lessons, lessons.answer_attempts, lessons.answer_attempt_options
+TO lessons_runtime;
+GRANT SELECT, INSERT, DELETE ON lessons.student_answer_options TO lessons_runtime;
+GRANT SELECT, INSERT, UPDATE ON lessons.bible_chapters, lessons.bible_chapter_telegraph_links,
+    lessons.bible_chapter_telegraph_jobs TO lessons_runtime;
 GRANT SELECT ON lessons.answer_attempt_reviews TO lessons_runtime;
 GRANT INSERT ON lessons.audit_outbox TO lessons_runtime;
 
