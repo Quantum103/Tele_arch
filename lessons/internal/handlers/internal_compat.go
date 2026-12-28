@@ -3,7 +3,6 @@ package handlers
 import (
 	"net/http"
 	"strconv"
-
 	"github.com/Quantum103/Tele_arch/lessons/internal/domain"
 )
 
@@ -14,7 +13,7 @@ func (h *handlers) internalCompatibilityRoutes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /internal/v1/lessons/courses/{courseID}/authoring/import-draft", h.internalImportDraftLesson)
 	mux.HandleFunc("POST /internal/v1/lessons/students/progress/summary", h.internalStudentProgressSummaries)
-	mux.HandleFunc("GET /internal/v1/lessons/students/{studentID}/cabinet", h.internalStudentCabinet)
+	mux.Handle("GET /internal/v1/lessons/students/{studentID}/cabinet", h.requireStudentIdentity(http.HandlerFunc(h.internalStudentCabinet)))
 	mux.HandleFunc("POST /internal/v1/lessons/privacy/export", h.internalStudentPrivacyExport)
 	mux.HandleFunc("POST /internal/v1/lessons/privacy/delete", h.internalStudentPrivacyDelete)
 
@@ -70,21 +69,37 @@ func (h *handlers) internalCompatibilityRoutes() http.Handler {
 		writeJSON(w, http.StatusOK, item)
 	})
 
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/learning/enrollments", h.internalBotStartLesson)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/progress", h.internalBotProgress)
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/questions/{questionID}/open", h.internalBotOpenQuestion)
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/navigate", h.internalBotNavigate)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/current-question", h.internalBotOpenCurrentQuestion)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/learning/current-question", h.internalBotCurrentQuestion)
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/answers", h.internalBotSubmitAnswer)
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/complete", h.internalBotCompleteLesson)
+	mux.Handle("POST /internal/v1/students/{studentID}/learning/enrollments",h.requireStudentIdentity(http.HandlerFunc(h.internalBotStartLesson)))
+	mux.Handle("GET /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/progress",h.requireStudentIdentity(http.HandlerFunc(h.internalBotProgress)))
+	mux.Handle("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/questions/{questionID}/open",h.requireStudentIdentity(http.HandlerFunc(h.internalBotOpenQuestion)))
+	mux.Handle("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/navigate",h.requireStudentIdentity(http.HandlerFunc(h.internalBotNavigate)))
+	mux.Handle("GET /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/current-question",h.requireStudentIdentity(http.HandlerFunc(h.internalBotOpenCurrentQuestion)))
+	mux.Handle("GET /internal/v1/students/{studentID}/learning/current-question",h.requireStudentIdentity(http.HandlerFunc(h.internalBotCurrentQuestion)))
+	mux.Handle("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/answers",h.requireStudentIdentity(http.HandlerFunc(h.internalBotSubmitAnswer)))
+	mux.Handle("POST /internal/v1/students/{studentID}/learning/enrollments/{enrollmentID}/complete",h.requireStudentIdentity(http.HandlerFunc(h.internalBotCompleteLesson)))
 
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/course-enrollments", h.internalBotStartCourse)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/course-enrollments/active", h.internalBotActiveCourse)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/course-enrollments/{runID}/lessons", h.internalBotCourseLessons)
-	mux.HandleFunc("POST /internal/v1/students/{studentID}/course-enrollments/{runID}/lessons/{lessonID}/start", h.internalBotStartCourseLesson)
-	mux.HandleFunc("GET /internal/v1/students/{studentID}/learning/cabinet", h.internalBotStudentCabinet)
+	mux.Handle("POST /internal/v1/students/{studentID}/course-enrollments",h.requireStudentIdentity(http.HandlerFunc(h.internalBotStartCourse)))
+	mux.Handle("GET /internal/v1/students/{studentID}/course-enrollments/active",h.requireStudentIdentity(http.HandlerFunc(h.internalBotActiveCourse)))
+	mux.Handle("GET /internal/v1/students/{studentID}/course-enrollments/{runID}/lessons",h.requireStudentIdentity(http.HandlerFunc(h.internalBotCourseLessons)))
+	mux.Handle("POST /internal/v1/students/{studentID}/course-enrollments/{runID}/lessons/{lessonID}/start",h.requireStudentIdentity(http.HandlerFunc(h.internalBotStartCourseLesson)))
+	mux.Handle("GET /internal/v1/students/{studentID}/learning/cabinet",h.requireStudentIdentity(http.HandlerFunc(h.internalBotStudentCabinet)))
 	return mux
+}
+
+
+func (h *handlers) requireStudentIdentity(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		studentID, ok := parsePositiveID(w, r.PathValue("studentID"))
+		if !ok {
+			return
+		}
+		student, err := h.users.GetByID(r.Context(), studentID)
+		if err != nil || student.ID != studentID || student.AccountStatus != "active" {
+			writeJSON(w, http.StatusUnauthorized, apiErrorResponse{Error: "student_identity_unavailable"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (h *handlers) internalBotStartLesson(w http.ResponseWriter, r *http.Request) {

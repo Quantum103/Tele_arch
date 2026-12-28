@@ -12,8 +12,8 @@ const courseEnrollmentSelect = `
 	SELECT ce.id, ce.student_id, ce.course_id, c.title, ce.run_number,
 	       ce.mode, ce.curator_staff_id, ce.status, ce.started_at,
 	       ce.completed_at, ce.created_at, ce.updated_at
-	FROM course_enrollments ce
-	JOIN courses c ON c.id = ce.course_id
+	FROM lessons.course_enrollments ce
+	JOIN lessons.courses c ON c.id = ce.course_id
 `
 
 type CourseEnrollmentRepository struct {
@@ -27,8 +27,8 @@ func NewCourseEnrollmentRepository(pool *pgxpool.Pool) *CourseEnrollmentReposito
 
 // NewCourseEnrollmentRepositoryWithPools uses the runtime role for student-owned work;
 // unmarked operations remain on the deny-by-default runtime pool.
-func NewCourseEnrollmentRepositoryWithPools(studentPool, systemPool *pgxpool.Pool) *CourseEnrollmentRepository {
-	return &CourseEnrollmentRepository{pool: newScopedPoolWithPools(studentPool, systemPool)}
+func NewCourseEnrollmentRepositoryWithPools(studentPool, systemPool *pgxpool.Pool, issuers ...StudentRLSContextIssuer) *CourseEnrollmentRepository {
+	return &CourseEnrollmentRepository{pool: newScopedPoolWithPools(studentPool, systemPool, issuers...)}
 }
 
 // Start возвращает существующий запуск того же курса или создаёт новый.
@@ -60,6 +60,17 @@ func (r *CourseEnrollmentRepository) Start(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Acquire the student/course lock in its own statement before reading
+	// MAX(run_number). This avoids READ COMMITTED snapshot races when another
+	// transaction is creating the same student's run concurrently.
+	if _, err := tx.Exec(ctx, `
+		SELECT pg_catalog.pg_advisory_xact_lock(
+			pg_catalog.hashtextextended($1::text || ':' || $2::text, 0)
+		)
+	`, studentID, courseID); err != nil {
+		return domain.CourseEnrollmentProgress{}, mapDatabaseError("заблокировать запуск курса", err)
+	}
+
 	active, activeErr := scanCourseEnrollment(tx.QueryRow(ctx, courseEnrollmentSelect+`
 		WHERE ce.student_id = $1
 		  AND ce.status IN ('in_progress', 'awaiting_curator')
@@ -86,7 +97,7 @@ func (r *CourseEnrollmentRepository) Start(
 			if err != nil { return domain.CourseEnrollmentProgress{}, err }
 		}
 		if active.Mode == "curator" {
-			if _, err := tx.Exec(ctx, "UPDATE course_enrollments SET curator_staff_id=$2, updated_at=now() WHERE id=$1", active.ID, curatorID); err != nil {
+			if _, err := tx.Exec(ctx, "UPDATE lessons.course_enrollments SET curator_staff_id=$2, updated_at=now() WHERE id=$1", active.ID, curatorID); err != nil {
 				return domain.CourseEnrollmentProgress{}, mapDatabaseError("обновить назначение куратора курса", err)
 			}
 		}
@@ -122,7 +133,7 @@ func (r *CourseEnrollmentRepository) Start(
 		}
 		if paused.Mode == "curator" && curatorID <= 0 { return domain.CourseEnrollmentProgress{}, domain.ErrNoCurator }
 		if _, err := tx.Exec(ctx, `
-			UPDATE course_enrollments
+			UPDATE lessons.course_enrollments
 			SET status = 'in_progress',
 			    curator_staff_id = NULLIF($2, 0),
 			    started_at = COALESCE(started_at, now()),
@@ -158,7 +169,7 @@ func (r *CourseEnrollmentRepository) Start(
 	if supersededErr == nil {
 		if superseded.Mode == "curator" && curatorID <= 0 { return domain.CourseEnrollmentProgress{}, domain.ErrNoCurator }
 		if _, err := tx.Exec(ctx, `
-			UPDATE course_enrollments
+			UPDATE lessons.course_enrollments
 			SET status = 'in_progress',
 			    curator_staff_id = NULLIF($2, 0),
 			    started_at = COALESCE(started_at, now()),
@@ -183,7 +194,7 @@ func (r *CourseEnrollmentRepository) Start(
 	var hasUnmappedLegacy bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM lesson_enrollments
+			SELECT 1 FROM lessons.lesson_enrollments
 			WHERE student_id = $1
 			  AND course_enrollment_id IS NULL
 			  AND status IN ('not_started', 'in_progress', 'paused')
@@ -197,17 +208,17 @@ func (r *CourseEnrollmentRepository) Start(
 
 	var lessonCount, readyLessonCount int
 	if err := tx.QueryRow(ctx, `
-		SELECT count(cl.lesson_id)::INTEGER,
+		SELECT count(lv.id)::INTEGER,
 		       count(lv.id) FILTER (
 		           WHERE lv.id IS NOT NULL
 		             AND EXISTS (
-		                 SELECT 1 FROM lesson_questions q WHERE q.lesson_version_id = lv.id
+		                 SELECT 1 FROM lessons.lesson_questions q WHERE q.lesson_version_id = lv.id
 		             )
 		       )::INTEGER
-		FROM courses c
-		LEFT JOIN course_lessons cl ON cl.course_id = c.id
+		FROM lessons.courses c
+		LEFT JOIN lessons.course_lessons cl ON cl.course_id = c.id
 		LEFT JOIN LATERAL (
-			SELECT id FROM lesson_versions
+			SELECT id FROM lessons.lesson_versions
 			WHERE lesson_id = cl.lesson_id AND status = 'published'
 			ORDER BY version_number DESC, id DESC
 			LIMIT 1
@@ -229,7 +240,7 @@ func (r *CourseEnrollmentRepository) Start(
 	var runNumber int
 	if err := tx.QueryRow(ctx, `
 		SELECT COALESCE(max(run_number), 0) + 1
-		FROM course_enrollments
+		FROM lessons.course_enrollments
 		WHERE student_id = $1 AND course_id = $2
 	`, studentID, courseID).Scan(&runNumber); err != nil {
 		return domain.CourseEnrollmentProgress{}, mapDatabaseError("определить номер запуска курса", err)
@@ -237,7 +248,7 @@ func (r *CourseEnrollmentRepository) Start(
 
 	var enrollmentID int64
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO course_enrollments (
+		INSERT INTO lessons.course_enrollments (
 			student_id, course_id, run_number, mode, curator_staff_id,
 			status, started_at
 		)
@@ -248,13 +259,13 @@ func (r *CourseEnrollmentRepository) Start(
 	}
 
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO course_enrollment_lessons (
+		INSERT INTO lessons.course_enrollment_lessons (
 			course_enrollment_id, lesson_id, lesson_version_id, position
 		)
 		SELECT $1, cl.lesson_id, lv.id, cl.position
-		FROM course_lessons cl
+		FROM lessons.course_lessons cl
 		JOIN LATERAL (
-			SELECT id FROM lesson_versions
+			SELECT id FROM lessons.lesson_versions
 			WHERE lesson_id = cl.lesson_id AND status = 'published'
 			ORDER BY version_number DESC, id DESC
 			LIMIT 1

@@ -42,10 +42,10 @@ func (r *DashboardStatisticsRepository) GetStudentProgressSummaries(
 				count(*) FILTER (WHERE ce.status IN ('in_progress', 'awaiting_curator', 'paused'))::integer AS in_progress_enrollments,
 				count(*) FILTER (WHERE ce.status = 'completed')::integer AS completed_enrollments,
 				max(GREATEST(ce.updated_at, COALESCE(activity.last_activity_at, ce.updated_at))) AS last_learning_activity_at
-			FROM course_enrollments ce
+			FROM lessons.course_enrollments ce
 			LEFT JOIN LATERAL (
 				SELECT max(COALESCE(le.last_activity_at, le.updated_at)) AS last_activity_at
-				FROM lesson_enrollments le
+				FROM lessons.lesson_enrollments le
 				WHERE le.course_enrollment_id = ce.id
 			) activity ON TRUE
 			WHERE ce.student_id = ANY($1::bigint[])
@@ -55,8 +55,8 @@ func (r *DashboardStatisticsRepository) GetStudentProgressSummaries(
 			SELECT DISTINCT ON (ce.student_id)
 				ce.id, ce.student_id, ce.course_id, course.title,
 				ce.mode, ce.status, ce.updated_at
-			FROM course_enrollments ce
-			JOIN courses course ON course.id = ce.course_id
+			FROM lessons.course_enrollments ce
+			JOIN lessons.courses course ON course.id = ce.course_id
 			WHERE ce.student_id = ANY($1::bigint[])
 			  AND ce.status IN ('in_progress', 'awaiting_curator', 'paused')
 			ORDER BY ce.student_id,
@@ -97,22 +97,22 @@ func (r *DashboardStatisticsRepository) GetStudentProgressSummaries(
 				count(DISTINCT latest.id) FILTER (
 					WHERE review.decision = 'needs_revision'
 				)::integer AS needs_revision_answers
-			FROM course_enrollment_lessons cel
-			LEFT JOIN lesson_enrollments le
+			FROM lessons.course_enrollment_lessons cel
+			LEFT JOIN lessons.lesson_enrollments le
 			  ON le.course_enrollment_id = cel.course_enrollment_id
 			 AND le.lesson_id = cel.lesson_id
 			 AND le.lesson_version_id = cel.lesson_version_id
-			LEFT JOIN lesson_questions question
+			LEFT JOIN lessons.lesson_questions question
 			  ON question.lesson_version_id = cel.lesson_version_id
 			LEFT JOIN LATERAL (
 				SELECT attempt.id, attempt.processing_status
-				FROM answer_attempts attempt
+				FROM lessons.answer_attempts attempt
 				WHERE attempt.enrollment_id = le.id
 				  AND attempt.question_id = question.id
 				ORDER BY attempt.created_at DESC, attempt.id DESC
 				LIMIT 1
 			) latest ON TRUE
-			LEFT JOIN answer_attempt_reviews review
+			LEFT JOIN lessons.answer_attempt_reviews review
 			  ON review.answer_attempt_id = latest.id
 			WHERE cel.course_enrollment_id = active.id
 		) progress ON TRUE

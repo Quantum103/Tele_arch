@@ -49,7 +49,7 @@ func (r *BibleChapterRepository) GetChapter(
 		SELECT translation_code, book_id, book_name, chapter_number, verses,
 		       source_provider, source_version, source_copyright, content_sha256,
 		       fetched_at, created_at, updated_at
-		FROM bible_chapters
+		FROM lessons.bible_chapters
 		WHERE translation_code = $1 AND book_id = $2 AND chapter_number = $3
 	`
 
@@ -77,7 +77,7 @@ func (r *BibleChapterRepository) SaveChapter(ctx context.Context, input domain.B
 	}
 
 	const query = `
-		INSERT INTO bible_chapters (
+		INSERT INTO lessons.bible_chapters AS existing (
 			translation_code, book_id, book_name, chapter_number, verses,
 			source_provider, source_version, source_copyright, content_sha256, fetched_at
 		)
@@ -93,13 +93,13 @@ func (r *BibleChapterRepository) SaveChapter(ctx context.Context, input domain.B
 			fetched_at = EXCLUDED.fetched_at,
 			updated_at = now()
 		WHERE (
-			bible_chapters.book_name,
-			bible_chapters.verses,
-			bible_chapters.source_provider,
-			bible_chapters.source_version,
-			bible_chapters.source_copyright,
-			bible_chapters.content_sha256,
-			bible_chapters.fetched_at
+			existing.book_name,
+			existing.verses,
+			existing.source_provider,
+			existing.source_version,
+			existing.source_copyright,
+			existing.content_sha256,
+			existing.fetched_at
 		) IS DISTINCT FROM (
 			EXCLUDED.book_name,
 			EXCLUDED.verses,
@@ -147,7 +147,7 @@ func (r *BibleChapterRepository) GetTelegraphLink(
 
 	const query = `
 		SELECT translation_code, book_id, chapter_number, content_sha256, page_url, created_at
-		FROM bible_chapter_telegraph_links
+		FROM lessons.bible_chapter_telegraph_links
 		WHERE translation_code = $1
 		  AND book_id = $2
 		  AND chapter_number = $3
@@ -184,13 +184,13 @@ func (r *BibleChapterRepository) SaveTelegraphLink(
 	}
 
 	const query = `
-		INSERT INTO bible_chapter_telegraph_links (
+		INSERT INTO lessons.bible_chapter_telegraph_links (
 			translation_code, book_id, chapter_number, content_sha256, page_url
 		)
 		SELECT $1, $2, $3, $4, $5
 		WHERE EXISTS (
 			SELECT 1
-			FROM bible_chapters
+			FROM lessons.bible_chapters
 			WHERE translation_code = $1 AND book_id = $2 AND chapter_number = $3
 		)
 		ON CONFLICT (translation_code, book_id, chapter_number, content_sha256)
@@ -235,7 +235,7 @@ func (r *BibleChapterRepository) EnqueueTelegraphChapter(
 		return err
 	}
 	_, err = r.pool.Exec(ctx, `
-		INSERT INTO bible_chapter_telegraph_jobs (translation_code, book_id, chapter_number)
+		INSERT INTO lessons.bible_chapter_telegraph_jobs AS existing (translation_code, book_id, chapter_number)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (translation_code, book_id, chapter_number) DO UPDATE
 		SET status = 'queued',
@@ -246,7 +246,7 @@ func (r *BibleChapterRepository) EnqueueTelegraphChapter(
 		    last_error = NULL,
 		    completed_at = NULL,
 		    updated_at = now()
-		WHERE bible_chapter_telegraph_jobs.status = 'completed'
+		WHERE existing.status IN ('completed', 'failed')
 	`, translationCode, bookID, chapterNumber)
 	if err != nil {
 		return mapDatabaseError("поставить главу в очередь подготовки Telegraph", err)
@@ -262,10 +262,10 @@ func (r *BibleChapterRepository) EnqueuePublishedTelegraphChapters(ctx context.C
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT DISTINCT bp.book_name, bp.chapter, COALESCE(bp.translation_name, '')
-		FROM lesson_versions lv
-		JOIN lesson_questions q ON q.lesson_version_id = lv.id
-		JOIN question_bible_passages qbp ON qbp.question_id = q.id
-		JOIN bible_passages bp ON bp.id = qbp.passage_id
+		FROM lessons.lesson_versions lv
+		JOIN lessons.lesson_questions q ON q.lesson_version_id = lv.id
+		JOIN lessons.question_bible_passages qbp ON qbp.question_id = q.id
+		JOIN lessons.bible_passages bp ON bp.id = qbp.passage_id
 		WHERE lv.status IN ('published', 'archived')
 		ORDER BY bp.book_name, bp.chapter
 	`)
@@ -307,7 +307,7 @@ func (r *BibleChapterRepository) EnqueuePublishedTelegraphChapters(ctx context.C
 
 	for _, key := range keys {
 		_, err := r.pool.Exec(ctx, `
-			INSERT INTO bible_chapter_telegraph_jobs (translation_code, book_id, chapter_number)
+			INSERT INTO lessons.bible_chapter_telegraph_jobs (translation_code, book_id, chapter_number)
 			VALUES ('synodal', $1, $2)
 			ON CONFLICT (translation_code, book_id, chapter_number) DO NOTHING
 		`, key.bookID, key.chapter)
@@ -354,7 +354,7 @@ func (r *BibleChapterRepository) ClaimTelegraphChapterJob(
 	var activeJobs int
 	if err := tx.QueryRow(ctx, `
 		SELECT count(*)::INTEGER
-		FROM bible_chapter_telegraph_jobs
+		FROM lessons.bible_chapter_telegraph_jobs
 		WHERE status = 'processing' AND lease_until > now()
 	`).Scan(&activeJobs); err != nil {
 		return domain.TelegraphChapterJob{}, mapDatabaseError("проверить число активных заданий Telegraph", err)
@@ -369,7 +369,7 @@ func (r *BibleChapterRepository) ClaimTelegraphChapterJob(
 	var job domain.TelegraphChapterJob
 	var bookID, chapterNumber int16
 	err = tx.QueryRow(ctx, `
-		UPDATE bible_chapter_telegraph_jobs AS job
+		UPDATE lessons.bible_chapter_telegraph_jobs AS job
 		SET status = 'processing',
 		    attempts = job.attempts + 1,
 		    lease_until = now() + ($1::double precision * INTERVAL '1 millisecond'),
@@ -377,7 +377,7 @@ func (r *BibleChapterRepository) ClaimTelegraphChapterJob(
 		    updated_at = now()
 		WHERE job.id = (
 		    SELECT candidate.id
-		    FROM bible_chapter_telegraph_jobs AS candidate
+		    FROM lessons.bible_chapter_telegraph_jobs AS candidate
 		    WHERE (
 		        (candidate.status = 'queued' AND candidate.available_at <= now())
 		        OR
@@ -415,7 +415,7 @@ func (r *BibleChapterRepository) CompleteTelegraphChapterJob(ctx context.Context
 		return ErrInvalidInput
 	}
 	tag, err := r.pool.Exec(ctx, `
-		UPDATE bible_chapter_telegraph_jobs
+		UPDATE lessons.bible_chapter_telegraph_jobs
 		SET status = 'completed',
 		    lease_until = NULL,
 		    lease_token = NULL,
@@ -451,7 +451,7 @@ func (r *BibleChapterRepository) RetryTelegraphChapterJob(
 		lastError = string(runes[:1000])
 	}
 	tag, err := r.pool.Exec(ctx, `
-		UPDATE bible_chapter_telegraph_jobs
+		UPDATE lessons.bible_chapter_telegraph_jobs
 		SET status = 'queued',
 		    available_at = now() + ($3::double precision * INTERVAL '1 millisecond'),
 		    lease_until = NULL,
@@ -463,6 +463,43 @@ func (r *BibleChapterRepository) RetryTelegraphChapterJob(
 	`, job.ID, job.LeaseToken, delay.Milliseconds(), lastError)
 	if err != nil {
 		return mapDatabaseError("повторно поставить задание подготовки Telegraph", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
+ 
+// FailTelegraphChapterJob moves an exhausted job to a terminal state only
+// when the caller still owns its lease token.
+func (r *BibleChapterRepository) FailTelegraphChapterJob(
+	ctx context.Context,
+	job domain.TelegraphChapterJob,
+	cause error,
+) error {
+	if r.pool == nil || job.ID <= 0 || strings.TrimSpace(job.LeaseToken) == "" {
+		return ErrInvalidInput
+	}
+	lastError := "неизвестная ошибка"
+	if cause != nil {
+		lastError = strings.TrimSpace(cause.Error())
+	}
+	if runes := []rune(lastError); len(runes) > 1000 {
+		lastError = string(runes[:1000])
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE lessons.bible_chapter_telegraph_jobs
+		SET status = 'failed',
+		    lease_until = NULL,
+		    lease_token = NULL,
+		    last_error = $3,
+		    completed_at = NULL,
+		    updated_at = now()
+		WHERE id = $1 AND status = 'processing' AND lease_token = $2
+	`, job.ID, job.LeaseToken, lastError)
+	if err != nil {
+		return mapDatabaseError("пометить задание Telegraph как окончательно неудачное", err)
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrConflict

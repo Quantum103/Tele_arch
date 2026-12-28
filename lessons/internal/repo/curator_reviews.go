@@ -26,7 +26,7 @@ func (r *CuratorLearningRepository) ReviewAttempt(
 	if r.users == nil { return domain.AnswerAttemptReview{}, errors.New("User Service authorization client is not configured") }
 	var studentID int64
 	if err := r.pool.QueryRow(ctx, `
-		SELECT le.student_id FROM answer_attempts aa JOIN lesson_enrollments le ON le.id=aa.enrollment_id WHERE aa.id=$1
+		SELECT le.student_id FROM lessons.answer_attempts aa JOIN lessons.lesson_enrollments le ON le.id=aa.enrollment_id WHERE aa.id=$1
 	`,params.AttemptID).Scan(&studentID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) { return domain.AnswerAttemptReview{}, ErrNotFound }
 		return domain.AnswerAttemptReview{}, mapDatabaseError("найти ученика по попытке ответа",err)
@@ -44,10 +44,10 @@ func (r *CuratorLearningRepository) ReviewAttempt(
 	err = tx.QueryRow(ctx, `
 		SELECT le.id, aa.question_id, ce.id, le.lesson_version_id,
 		       le.status, ce.status, ce.mode, aa.processing_status
-		FROM answer_attempts aa
-		JOIN lesson_enrollments le
+		FROM lessons.answer_attempts aa
+		JOIN lessons.lesson_enrollments le
 		  ON le.id = aa.enrollment_id AND le.lesson_version_id = aa.lesson_version_id
-		JOIN course_enrollments ce ON ce.id = le.course_enrollment_id
+		JOIN lessons.course_enrollments ce ON ce.id = le.course_enrollment_id
 		WHERE aa.id = $1
 		FOR UPDATE OF aa, le, ce
 	`, params.AttemptID).Scan(
@@ -72,7 +72,7 @@ func (r *CuratorLearningRepository) ReviewAttempt(
 	var existing domain.AnswerAttemptReview
 	existingErr := tx.QueryRow(ctx, `
 		SELECT id, answer_attempt_id, curator_staff_id, decision, feedback, reviewed_at
-		FROM answer_attempt_reviews
+		FROM lessons.answer_attempt_reviews
 		WHERE answer_attempt_id = $1
 	`, params.AttemptID).Scan(
 		&existing.ID, &existing.AnswerAttemptID, &existing.CuratorStaffID,
@@ -97,7 +97,7 @@ func (r *CuratorLearningRepository) ReviewAttempt(
 
 	var latestAttemptID int64
 	if err := tx.QueryRow(ctx, `
-		SELECT id FROM answer_attempts
+		SELECT id FROM lessons.answer_attempts
 		WHERE enrollment_id = $1 AND question_id = $2
 		ORDER BY created_at DESC, id DESC
 		LIMIT 1
@@ -110,7 +110,7 @@ func (r *CuratorLearningRepository) ReviewAttempt(
 
 	var review domain.AnswerAttemptReview
 	err = tx.QueryRow(ctx, `
-		INSERT INTO answer_attempt_reviews (
+		INSERT INTO lessons.answer_attempt_reviews (
 		    answer_attempt_id, curator_staff_id, decision, feedback
 		)
 		VALUES ($1, $2, $3, $4)
@@ -123,7 +123,7 @@ func (r *CuratorLearningRepository) ReviewAttempt(
 		return domain.AnswerAttemptReview{}, mapDatabaseError("сохранить решение куратора", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+		INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 		VALUES ($1, 'answer_attempt.curator_review', 'answer_attempt', $2,
 		        jsonb_build_object('decision', $3::text, 'student_id', $4::bigint))
 	`, params.CuratorStaffID, params.AttemptID, params.Decision, studentID); err != nil {
@@ -143,20 +143,20 @@ func (r *CuratorLearningRepository) ReviewAttempt(
 
 func completeCourseAfterCuratorReviewTx(ctx context.Context, tx pgx.Tx, curatorStaffID, studentID, courseEnrollmentID int64) error {
 	tag, err := tx.Exec(ctx, `
-		UPDATE course_enrollments ce
+		UPDATE lessons.course_enrollments ce
 		SET status = 'completed', completed_at = now(), updated_at = now()
 		WHERE ce.id = $1
 		  AND ce.student_id = $2
 		  AND ce.status IN ('in_progress', 'awaiting_curator')
 		  AND EXISTS (
 		      SELECT 1
-		      FROM course_enrollment_lessons cel
+		      FROM lessons.course_enrollment_lessons cel
 		      WHERE cel.course_enrollment_id = ce.id
 		  )
 		  AND NOT EXISTS (
 		      SELECT 1
-		      FROM course_enrollment_lessons cel
-		      LEFT JOIN lesson_enrollments le
+		      FROM lessons.course_enrollment_lessons cel
+		      LEFT JOIN lessons.lesson_enrollments le
 		        ON le.course_enrollment_id = cel.course_enrollment_id
 		       AND le.lesson_id = cel.lesson_id
 		       AND le.lesson_version_id = cel.lesson_version_id
@@ -165,22 +165,22 @@ func completeCourseAfterCuratorReviewTx(ctx context.Context, tx pgx.Tx, curatorS
 		  )
 		  AND NOT EXISTS (
 		      SELECT 1
-		      FROM course_enrollment_lessons cel
-		      JOIN lesson_enrollments le
+		      FROM lessons.course_enrollment_lessons cel
+		      JOIN lessons.lesson_enrollments le
 		        ON le.course_enrollment_id = cel.course_enrollment_id
 		       AND le.lesson_id = cel.lesson_id
 		       AND le.lesson_version_id = cel.lesson_version_id
-		      JOIN lesson_questions q
+		      JOIN lessons.lesson_questions q
 		        ON q.lesson_version_id = cel.lesson_version_id
 		      LEFT JOIN LATERAL (
 		          SELECT aa.id, aa.processing_status
-		          FROM answer_attempts aa
+		          FROM lessons.answer_attempts aa
 		          WHERE aa.enrollment_id = le.id
 		            AND aa.question_id = q.id
 		          ORDER BY aa.created_at DESC, aa.id DESC
 		          LIMIT 1
 		      ) latest ON TRUE
-		      LEFT JOIN answer_attempt_reviews review
+		      LEFT JOIN lessons.answer_attempt_reviews review
 		        ON review.answer_attempt_id = latest.id
 		      WHERE cel.course_enrollment_id = ce.id
 		        AND (
@@ -195,7 +195,7 @@ func completeCourseAfterCuratorReviewTx(ctx context.Context, tx pgx.Tx, curatorS
 	}
 	if tag.RowsAffected() > 0 {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+			INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 			VALUES ($1, 'course.completed_after_curator_review', 'course_enrollment', $2,
 			        jsonb_build_object('student_id', $3::bigint))
 		`, curatorStaffID, courseEnrollmentID, studentID); err != nil {

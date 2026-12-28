@@ -3,7 +3,9 @@ package repository
 import (
 	"context"
 	"errors"
-	"strconv"
+	"fmt"
+
+	"github.com/Quantum103/Tele_arch/lessons/internal/domain"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -13,13 +15,19 @@ import (
 // studentRLSIdentity is attached only by repository methods after they receive
 // an authenticated student identity from the application/service layer.
 type studentRLSIdentity struct {
-	studentID  int64
-	telegramID int64
+	studentID int64
 }
 
 type studentRLSContextKey struct{}
 
 type systemRLSContextKey struct{}
+
+// StudentRLSContextIssuer is implemented only by a trusted signer. The signer
+// receives metadata from the exact active transaction and must issue a unique,
+// short-lived token bound to that transaction and backend.
+type StudentRLSContextIssuer interface {
+	IssueStudentContext(ctx context.Context, studentID, transactionID int64, backendPID int32) (string, error)
+}
 
 // withSystemAccess is reserved for repository operations that have their own
 // staff/service authorization checks. Missing a student scope never grants it.
@@ -34,18 +42,13 @@ func withStudentRLS(ctx context.Context, studentID int64) context.Context {
 	return context.WithValue(ctx, studentRLSContextKey{}, studentRLSIdentity{studentID: studentID})
 }
 
-func withTelegramRLS(ctx context.Context, telegramID int64) context.Context {
-	if telegramID <= 0 {
-		return ctx
-	}
-	return context.WithValue(ctx, studentRLSContextKey{}, studentRLSIdentity{telegramID: telegramID})
-}
-
-// scopedPool is deny-by-default: calls without a student or explicit trusted
-// context use bible_runtime. Only withSystemAccess selects the BYPASSRLS pool.
+// scopedPool is deny-by-default: student operations use lessons_runtime with a
+// User-issued, transaction-bound signed RLS token. Explicitly authorized service
+// operations may select lessons_system; no unsigned GUC can establish identity.
 type scopedPool struct {
 	studentPool *pgxpool.Pool
 	systemPool  *pgxpool.Pool
+	issuer      StudentRLSContextIssuer
 }
 
 // newScopedPool keeps the existing one-pool constructor useful for focused tests.
@@ -53,8 +56,12 @@ func newScopedPool(pool *pgxpool.Pool) *scopedPool {
 	return newScopedPoolWithPools(pool, pool)
 }
 
-func newScopedPoolWithPools(studentPool, systemPool *pgxpool.Pool) *scopedPool {
-	return &scopedPool{studentPool: studentPool, systemPool: systemPool}
+func newScopedPoolWithPools(studentPool, systemPool *pgxpool.Pool, issuers ...StudentRLSContextIssuer) *scopedPool {
+	var issuer StudentRLSContextIssuer
+	if len(issuers) > 0 {
+		issuer = issuers[0]
+	}
+	return &scopedPool{studentPool: studentPool, systemPool: systemPool, issuer: issuer}
 }
 
 func (p *scopedPool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
@@ -67,8 +74,8 @@ func (p *scopedPool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 		return nil, errors.New("conflicting PostgreSQL student and system access contexts")
 	}
 
-	// Unmarked calls deliberately remain on bible_runtime. Only repository
-	// methods that explicitly opt into withSystemAccess can use bible_system.
+	// Unmarked calls deliberately remain on lessons_runtime. Only repository
+	// methods that explicitly opt into withSystemAccess can use lessons_system.
 	selectedPool := p.studentPool
 	if systemScoped {
 		selectedPool = p.systemPool
@@ -82,24 +89,33 @@ func (p *scopedPool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	}
 
 	if studentScoped {
+		if p.issuer == nil {
+			_ = tx.Rollback(ctx)
+			return nil, domain.ErrDatabaseContextUnavailable
+		}
+		var transactionID int64
+		var backendPID int32
+		if err := tx.QueryRow(ctx, `SELECT txid_current(), pg_backend_pid()`).Scan(&transactionID, &backendPID); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, err
+		}
+		token, err := p.issuer.IssueStudentContext(ctx, identity.studentID, transactionID, backendPID)
+		if err != nil || token == "" {
+			_ = tx.Rollback(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("%w: trusted signer unavailable: %v", domain.ErrDatabaseContextUnavailable, err)
+			}
+			return nil, domain.ErrDatabaseContextUnavailable
+		}
 		_, err = tx.Exec(ctx, `
-			SELECT
-				set_config('app.rls_student_id', $1, true),
-				set_config('app.rls_telegram_id', $2, true)
-		`, scopeID(identity.studentID), scopeID(identity.telegramID))
+			SELECT set_config('app.rls_context', $1, true)
+		`, token)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return nil, err
 		}
 	}
 	return tx, nil
-}
-
-func scopeID(value int64) string {
-	if value <= 0 {
-		return ""
-	}
-	return strconv.FormatInt(value, 10)
 }
 
 func (p *scopedPool) Begin(ctx context.Context) (pgx.Tx, error) {

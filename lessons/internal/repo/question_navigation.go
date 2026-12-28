@@ -61,8 +61,8 @@ func (r *EnrollmentRepository) changeQuestionPosition(
 		       (
 		           e.course_enrollment_id IS NULL OR EXISTS (
 		               SELECT 1
-		               FROM course_enrollments ce
-		               JOIN course_enrollment_lessons cel
+		               FROM lessons.course_enrollments ce
+		               JOIN lessons.course_enrollment_lessons cel
 		                 ON cel.course_enrollment_id = ce.id
 		                AND cel.lesson_id = e.lesson_id
 		                AND cel.lesson_version_id = e.lesson_version_id
@@ -72,7 +72,7 @@ func (r *EnrollmentRepository) changeQuestionPosition(
 		                 AND ce.mode = e.mode
 		           )
 		       ) AS course_run_active
-		FROM lesson_enrollments e
+		FROM lessons.lesson_enrollments e
 		WHERE e.id = $2 AND e.student_id = $1
 		FOR UPDATE OF e
 	`, studentID, enrollmentID).Scan(
@@ -117,8 +117,8 @@ func (r *EnrollmentRepository) changeQuestionPosition(
 		}
 		targetErr := tx.QueryRow(ctx, `
 			SELECT q.id
-			FROM lesson_questions q
-			JOIN lesson_versions lv ON lv.id = q.lesson_version_id
+			FROM lessons.lesson_questions q
+			JOIN lessons.lesson_versions lv ON lv.id = q.lesson_version_id
 			WHERE q.lesson_version_id = $1
 			  AND lv.status IN ('published', 'archived')
 			  AND (
@@ -126,13 +126,13 @@ func (r *EnrollmentRepository) changeQuestionPosition(
 			      OR (
 			          $2 = 0 AND $3 = 1 AND (
 			              ($4::BIGINT IS NULL AND NOT EXISTS (
-			                  SELECT 1 FROM lesson_questions previous
+			                  SELECT 1 FROM lessons.lesson_questions previous
 			                  WHERE previous.lesson_version_id = q.lesson_version_id
 			                    AND previous.question_number < q.question_number
 			              ))
 			              OR ($4::BIGINT IS NOT NULL AND q.question_number > (
 			                  SELECT current_question.question_number
-			                  FROM lesson_questions current_question
+			                  FROM lessons.lesson_questions current_question
 			                  WHERE current_question.id = $4
 			                    AND current_question.lesson_version_id = q.lesson_version_id
 			              ))
@@ -142,7 +142,7 @@ func (r *EnrollmentRepository) changeQuestionPosition(
 			          $2 = 0 AND $3 = -1 AND $4::BIGINT IS NOT NULL
 			          AND q.question_number < (
 			              SELECT current_question.question_number
-			              FROM lesson_questions current_question
+			              FROM lessons.lesson_questions current_question
 			              WHERE current_question.id = $4
 			                AND current_question.lesson_version_id = q.lesson_version_id
 			          )
@@ -180,7 +180,7 @@ func (r *EnrollmentRepository) changeQuestionPosition(
 			expectedCurrent = currentQuestionID.Int64
 		}
 		tag, updateErr := tx.Exec(ctx, `
-			UPDATE lesson_enrollments e
+			UPDATE lessons.lesson_enrollments e
 			SET current_question_id = $3,
 			    last_activity_at = now(),
 			    updated_at = now()
@@ -190,8 +190,8 @@ func (r *EnrollmentRepository) changeQuestionPosition(
 			  AND (
 			      e.course_enrollment_id IS NULL OR EXISTS (
 			          SELECT 1
-			          FROM course_enrollments ce
-			          JOIN course_enrollment_lessons cel
+			          FROM lessons.course_enrollments ce
+			          JOIN lessons.course_enrollment_lessons cel
 			            ON cel.course_enrollment_id = ce.id
 			           AND cel.lesson_id = e.lesson_id
 			           AND cel.lesson_version_id = e.lesson_version_id
@@ -203,8 +203,8 @@ func (r *EnrollmentRepository) changeQuestionPosition(
 			  )
 			  AND EXISTS (
 			      SELECT 1
-			      FROM lesson_questions q
-			      JOIN lesson_versions lv ON lv.id = q.lesson_version_id
+			      FROM lessons.lesson_questions q
+			      JOIN lessons.lesson_versions lv ON lv.id = q.lesson_version_id
 			      WHERE q.id = $3 AND q.lesson_version_id = e.lesson_version_id
 			        AND lv.status IN ('published', 'archived')
 			  )

@@ -8,7 +8,8 @@ Engine history table is authoritative for applied versions.
 
 | Version | Owner | Filename | Purpose | Dependency | Status |
 |---:|---|---|---|---|---|
-| 000001 | Platform | `000001_platform_security_foundation.up.sql` | Create service schemas and owner roles, protected HMAC key storage/verifier, registered system-operation table, Platform audit ledger and controlled function grants | C0 PostgreSQL bootstrap and Migration Engine | Reserved for C2; not verified as applied |
+| 000001 | Platform | `000001_platform_security_foundation.up.sql` | Create service schemas and owner roles, protected HMAC key storage/verifier, registered system-operation table, Platform audit ledger and controlled function grants | C0 PostgreSQL bootstrap and Migration Engine | Integrated by C2; live deployment application remains environment-specific |
+| 000002 | Lessons | `000002_lessons_persistence.up.sql` | Create Lessons-owned catalog, lesson/version/content, learning, answer/review, Bible cache, Telegraph jobs, local audit outbox, runtime grants and RLS policies | Platform security foundation 000001 | Reserved for C3-C; pending integration tests and deployment application |
 
 ## Allocation rules
 
@@ -19,6 +20,16 @@ Engine history table is authoritative for applied versions.
 5. The migration file is immutable after its version is recorded in PostgreSQL.
 6. If a reservation is abandoned before application, update the registry in a reviewed commit; never reassign an already-applied version.
 7. Check this registry and `db/migrations/` before adding any migration.
+
+## C3-C reservation
+
+- Branch: `implementation/postgresql-lessons`
+- Base: `integration/postgresql-foundation`
+- Initial branch base SHA: `a6b5baee526fe721c8d5fd651b4bfbb5a2da3ac2`
+- Synchronized target HEAD before PR: `ed31df183dd797205951989cb48af4c1bfe7b19d`
+- Reserved version: `000002`
+- Migration: `db/migrations/000002_lessons_persistence.up.sql`
+- Status: reserved; the migration must be validated by the shared Runner and real PostgreSQL integration tests before merge.
 
 ## C2 reservation
 

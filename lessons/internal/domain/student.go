@@ -30,3 +30,4 @@ type UpdateStudentProfileParams struct {
 	TelegramUsername *string
 	PreferredName    *string
 }
+

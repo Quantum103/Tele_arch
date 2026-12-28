@@ -14,7 +14,7 @@ func (r *CatalogRepository) ListQuestionsForStaffVersion(ctx context.Context, le
 	if lessonVersionID <= 0 {
 		return nil, ErrInvalidInput
 	}
-	return NewContentRepository(r.pool).ListQuestionsForStaffVersion(ctx, lessonVersionID)
+	return NewContentRepository(r.systemPool).ListQuestionsForStaffVersion(ctx, lessonVersionID)
 }
 
 func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, params domain.CreateQuestionParams) (domain.LessonQuestion, error) {
@@ -29,7 +29,7 @@ func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, par
 		return domain.LessonQuestion{}, err
 	}
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return domain.LessonQuestion{}, mapDatabaseError("начать транзакцию создания вопроса", err)
 	}
@@ -37,7 +37,7 @@ func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, par
 
 	var versionStatus string
 	if err := tx.QueryRow(ctx, `
-		SELECT status FROM lesson_versions WHERE id = $1 FOR UPDATE
+		SELECT status FROM lessons.lesson_versions WHERE id = $1 FOR UPDATE
 	`, params.LessonVersionID).Scan(&versionStatus); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.LessonQuestion{}, ErrNotFound
@@ -50,7 +50,7 @@ func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, par
 
 	var question domain.LessonQuestion
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO lesson_questions (
+		INSERT INTO lessons.lesson_questions (
 			lesson_version_id, question_number, prompt, expected_answer,
 			answer_type, expected_explanation, note
 		)
@@ -74,7 +74,7 @@ func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, par
 	batchCount := len(params.Options) + len(params.Criteria) + len(params.CommonMistakes)
 	for index, option := range params.Options {
 		batch.Queue(`
-			INSERT INTO question_options (question_id, option_key, option_text, sort_order, is_correct)
+			INSERT INTO lessons.question_options (question_id, option_key, option_text, sort_order, is_correct)
 			VALUES ($1, $2, $3, $4, $5)
 			RETURNING id
 		`, question.ID, strings.TrimSpace(option.Key), strings.TrimSpace(option.Text), index+1, option.IsCorrect)
@@ -89,13 +89,13 @@ func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, par
 			required = *criterion.Required
 		}
 		batch.Queue(`
-			INSERT INTO question_criteria (question_id, criterion_key, description, weight, is_required, sort_order)
+			INSERT INTO lessons.question_criteria (question_id, criterion_key, description, weight, is_required, sort_order)
 			VALUES ($1, $2, $3, $4, $5, $6)
 		`, question.ID, strings.TrimSpace(criterion.Key), strings.TrimSpace(criterion.Description), weight, required, index+1)
 	}
 	for index, mistake := range params.CommonMistakes {
 		batch.Queue(`
-			INSERT INTO question_common_mistakes (question_id, mistake_text, explanation, sort_order)
+			INSERT INTO lessons.question_common_mistakes (question_id, mistake_text, explanation, sort_order)
 			VALUES ($1, $2, $3, $4)
 		`, question.ID, strings.TrimSpace(mistake.Text), strings.TrimSpace(mistake.Explanation), index+1)
 	}
@@ -158,7 +158,7 @@ func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, par
 			sourceNote = value
 		}
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO bible_passages (
+			INSERT INTO lessons.bible_passages (
 				book_name, chapter, start_verse, end_verse,
 				translation_name, passage_text, source_note
 			)
@@ -169,7 +169,7 @@ func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, par
 			return domain.LessonQuestion{}, mapDatabaseError("создать библейский отрывок", err)
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO question_bible_passages (question_id, passage_id, sort_order)
+			INSERT INTO lessons.question_bible_passages (question_id, passage_id, sort_order)
 			VALUES ($1, $2, $3)
 		`, question.ID, passageID, index+1); err != nil {
 			return domain.LessonQuestion{}, mapDatabaseError("связать вопрос с библейским отрывком", err)
@@ -185,7 +185,7 @@ func (r *CatalogRepository) CreateQuestionWithMaterials(ctx context.Context, par
 
 	if params.CreatedByStaffID > 0 {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+			INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 			VALUES ($1, 'question.draft.create', 'question', $2,
 			        jsonb_build_object('lesson_version_id', $3::bigint,
 			                           'question_number', $4::integer,
@@ -213,7 +213,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 		return domain.LessonQuestion{}, err
 	}
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return domain.LessonQuestion{}, mapDatabaseError("начать изменение вопроса", err)
 	}
@@ -223,8 +223,8 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 	var question domain.LessonQuestion
 	if err := tx.QueryRow(ctx, `
 		SELECT lv.status, q.created_at
-		FROM lesson_questions q
-		JOIN lesson_versions lv ON lv.id = q.lesson_version_id
+		FROM lessons.lesson_questions q
+		JOIN lessons.lesson_versions lv ON lv.id = q.lesson_version_id
 		WHERE q.id = $1 AND q.lesson_version_id = $2
 		FOR UPDATE OF q, lv
 	`, questionID, params.LessonVersionID).Scan(&versionStatus, &question.CreatedAt); err != nil {
@@ -238,7 +238,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 	}
 
 	var hasAnswers bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM student_answers WHERE question_id = $1)", questionID).Scan(&hasAnswers); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM lessons.student_answers WHERE question_id = $1)", questionID).Scan(&hasAnswers); err != nil {
 		return domain.LessonQuestion{}, mapDatabaseError("проверить ответы перед изменением вопроса", err)
 	}
 	if hasAnswers {
@@ -246,7 +246,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 	}
 
 	if err := tx.QueryRow(ctx, `
-		UPDATE lesson_questions
+		UPDATE lessons.lesson_questions
 		SET question_number = $1, prompt = $2, expected_answer = $3,
 		    answer_type = $4, expected_explanation = $5, note = $6, updated_at = now()
 		WHERE id = $7 AND lesson_version_id = $8
@@ -260,9 +260,9 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 		name  string
 		query string
 	}{
-		{name: "варианты ответа", query: "DELETE FROM question_options WHERE question_id = $1"},
-		{name: "критерии оценки", query: "DELETE FROM question_criteria WHERE question_id = $1"},
-		{name: "типичные ошибки", query: "DELETE FROM question_common_mistakes WHERE question_id = $1"},
+		{name: "варианты ответа", query: "DELETE FROM lessons.question_options WHERE question_id = $1"},
+		{name: "критерии оценки", query: "DELETE FROM lessons.question_criteria WHERE question_id = $1"},
+		{name: "типичные ошибки", query: "DELETE FROM lessons.question_common_mistakes WHERE question_id = $1"},
 	} {
 		if _, err := tx.Exec(ctx, statement.query, questionID); err != nil {
 			return domain.LessonQuestion{}, mapDatabaseError("заменить "+statement.name+" вопроса", err)
@@ -270,7 +270,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 	}
 
 	passageIDs := make([]int64, 0)
-	passageRows, err := tx.Query(ctx, "DELETE FROM question_bible_passages WHERE question_id = $1 RETURNING passage_id", questionID)
+	passageRows, err := tx.Query(ctx, "DELETE FROM lessons.question_bible_passages WHERE question_id = $1 RETURNING passage_id", questionID)
 	if err != nil {
 		return domain.LessonQuestion{}, mapDatabaseError("удалить прежние связи библейских отрывков", err)
 	}
@@ -289,10 +289,10 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 	passageRows.Close()
 	if len(passageIDs) > 0 {
 		if _, err := tx.Exec(ctx, `
-			DELETE FROM bible_passages p
+			DELETE FROM lessons.bible_passages p
 			WHERE p.id = ANY($1::bigint[])
 			  AND NOT EXISTS (
-			      SELECT 1 FROM question_bible_passages link WHERE link.passage_id = p.id
+			      SELECT 1 FROM lessons.question_bible_passages link WHERE link.passage_id = p.id
 			  )
 		`, passageIDs); err != nil {
 			return domain.LessonQuestion{}, mapDatabaseError("удалить неиспользуемые библейские отрывки", err)
@@ -311,7 +311,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 	for index, option := range params.Options {
 		var optionID int64
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO question_options (question_id, option_key, option_text, sort_order, is_correct)
+			INSERT INTO lessons.question_options (question_id, option_key, option_text, sort_order, is_correct)
 			VALUES ($1, $2, $3, $4, $5)
 			RETURNING id
 		`, questionID, option.Key, option.Text, index+1, option.IsCorrect).Scan(&optionID); err != nil {
@@ -333,7 +333,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 			required = *criterion.Required
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO question_criteria (question_id, criterion_key, description, weight, is_required, sort_order)
+			INSERT INTO lessons.question_criteria (question_id, criterion_key, description, weight, is_required, sort_order)
 			VALUES ($1, $2, $3, $4, $5, $6)
 		`, questionID, criterion.Key, criterion.Description, weight, required, index+1); err != nil {
 			return domain.LessonQuestion{}, mapDatabaseError("создать обновлённый критерий оценки", err)
@@ -346,7 +346,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 	question.CommonMistakes = make([]domain.CommonMistake, 0, len(params.CommonMistakes))
 	for index, mistake := range params.CommonMistakes {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO question_common_mistakes (question_id, mistake_text, explanation, sort_order)
+			INSERT INTO lessons.question_common_mistakes (question_id, mistake_text, explanation, sort_order)
 			VALUES ($1, $2, $3, $4)
 		`, questionID, mistake.Text, mistake.Explanation, index+1); err != nil {
 			return domain.LessonQuestion{}, mapDatabaseError("создать обновлённую типичную ошибку", err)
@@ -358,7 +358,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 	for index, passage := range params.BiblePassages {
 		var passageID int64
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO bible_passages (
+			INSERT INTO lessons.bible_passages (
 				book_name, chapter, start_verse, end_verse,
 				translation_name, passage_text, source_note
 			)
@@ -370,7 +370,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 			return domain.LessonQuestion{}, mapDatabaseError("создать обновлённый библейский отрывок", err)
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO question_bible_passages (question_id, passage_id, sort_order)
+			INSERT INTO lessons.question_bible_passages (question_id, passage_id, sort_order)
 			VALUES ($1, $2, $3)
 		`, questionID, passageID, index+1); err != nil {
 			return domain.LessonQuestion{}, mapDatabaseError("связать обновлённый библейский отрывок с вопросом", err)
@@ -385,7 +385,7 @@ func (r *CatalogRepository) UpdateQuestionWithMaterials(ctx context.Context, que
 	}
 
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+		INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 		VALUES ($1, 'question.draft.update', 'question', $2,
 		        jsonb_build_object('lesson_version_id', $3::bigint,
 		                           'question_number', $4::integer,
@@ -487,12 +487,11 @@ func validateQuestionCreation(params *domain.CreateQuestionParams) error {
 	return nil
 }
 
-func cleanAnswerText(value string) any {
-	cleaned := strings.TrimSpace(value)
-	if cleaned == "" {
-		return nil
-	}
-	return cleaned
+func cleanAnswerText(value string) string {
+	// Choice questions intentionally have no free-text expected answer. Keep an
+	// empty string instead of SQL NULL so the published question schema remains
+	// non-null and readers can safely scan the field into a string.
+	return strings.TrimSpace(value)
 }
 
 func cleanOptional(value *string) any {

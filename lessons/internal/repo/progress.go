@@ -19,18 +19,18 @@ func (r *EnrollmentRepository) GetCurrentForStudent(ctx context.Context, student
 		SELECT id, student_id, lesson_id, lesson_version_id, course_enrollment_id, mode,
 		       current_question_id, status, started_at, completed_at,
 		       last_activity_at, created_at, updated_at
-		FROM lesson_enrollments
+		FROM lessons.lesson_enrollments
 		WHERE student_id = $1
 		  AND status = 'in_progress'
 		  AND current_question_id IS NOT NULL
 		  AND (course_enrollment_id IS NULL OR (
 		      EXISTS (
-		          SELECT 1 FROM course_enrollments ce
+		          SELECT 1 FROM lessons.course_enrollments ce
 		          WHERE ce.id = lesson_enrollments.course_enrollment_id
 		            AND ce.status = 'in_progress'
 		      )
 		      AND EXISTS (
-		          SELECT 1 FROM course_enrollment_lessons cel
+		          SELECT 1 FROM lessons.course_enrollment_lessons cel
 		          WHERE cel.course_enrollment_id = lesson_enrollments.course_enrollment_id
 		            AND cel.lesson_id = lesson_enrollments.lesson_id
 		            AND cel.lesson_version_id = lesson_enrollments.lesson_version_id
@@ -57,7 +57,7 @@ func (r *EnrollmentRepository) GetByIDForStudent(ctx context.Context, studentID,
 		SELECT id, student_id, lesson_id, lesson_version_id, course_enrollment_id, mode,
 		       current_question_id, status, started_at, completed_at,
 		       last_activity_at, created_at, updated_at
-		FROM lesson_enrollments
+		FROM lessons.lesson_enrollments
 		WHERE student_id = $1 AND id = $2
 	`, studentID, enrollmentID))
 	if err != nil {
@@ -75,22 +75,22 @@ func (r *EnrollmentRepository) SetCurrentQuestion(ctx context.Context, studentID
 		return ErrInvalidInput
 	}
 	tag, err := r.pool.Exec(ctx, `
-		UPDATE lesson_enrollments e
+		UPDATE lessons.lesson_enrollments e
 		SET current_question_id = $3, last_activity_at = now(), updated_at = now()
 		WHERE e.id = $2 AND e.student_id = $1 AND e.status <> 'cancelled'
 		  AND EXISTS (
 		      SELECT 1
-		      FROM lesson_questions q
+		      FROM lessons.lesson_questions q
 		      WHERE q.id = $3 AND q.lesson_version_id = e.lesson_version_id
 		  )
 		  AND (e.course_enrollment_id IS NULL OR (
 		      EXISTS (
-		          SELECT 1 FROM course_enrollments ce
+		          SELECT 1 FROM lessons.course_enrollments ce
 		          WHERE ce.id = e.course_enrollment_id
 		            AND ce.status = 'in_progress'
 		      )
 		      AND EXISTS (
-		          SELECT 1 FROM course_enrollment_lessons cel
+		          SELECT 1 FROM lessons.course_enrollment_lessons cel
 		          WHERE cel.course_enrollment_id = e.course_enrollment_id
 		            AND cel.lesson_id = e.lesson_id
 		            AND cel.lesson_version_id = e.lesson_version_id
@@ -139,15 +139,15 @@ func getProgress(ctx context.Context, queryer progressQueryRower, studentID, enr
 			count(sa.id)::INTEGER AS answered_questions,
 			(
 				SELECT first_question.id
-				FROM lesson_questions first_question
+				FROM lessons.lesson_questions first_question
 				WHERE first_question.lesson_version_id = e.lesson_version_id
 				ORDER BY first_question.question_number
 				LIMIT 1
 			) AS first_question_id,
 			(
 				SELECT previous_question.id
-				FROM lesson_questions current_question
-				JOIN lesson_questions previous_question
+				FROM lessons.lesson_questions current_question
+				JOIN lessons.lesson_questions previous_question
 				  ON previous_question.lesson_version_id = current_question.lesson_version_id
 				 AND previous_question.question_number < current_question.question_number
 				WHERE current_question.id = e.current_question_id
@@ -156,17 +156,17 @@ func getProgress(ctx context.Context, queryer progressQueryRower, studentID, enr
 			) AS previous_question_id,
 			(
 				SELECT next_question.id
-				FROM lesson_questions current_question
-				JOIN lesson_questions next_question
+				FROM lessons.lesson_questions current_question
+				JOIN lessons.lesson_questions next_question
 				  ON next_question.lesson_version_id = current_question.lesson_version_id
 				 AND next_question.question_number > current_question.question_number
 				WHERE current_question.id = e.current_question_id
 				ORDER BY next_question.question_number
 				LIMIT 1
 			) AS next_question_id
-		FROM lesson_enrollments e
-		LEFT JOIN lesson_questions q ON q.lesson_version_id = e.lesson_version_id
-		LEFT JOIN student_answers sa
+		FROM lessons.lesson_enrollments e
+		LEFT JOIN lessons.lesson_questions q ON q.lesson_version_id = e.lesson_version_id
+		LEFT JOIN lessons.student_answers sa
 		  ON sa.enrollment_id = e.id AND sa.lesson_version_id = e.lesson_version_id
 		 AND sa.question_id = q.id
 		WHERE e.id = $2 AND e.student_id = $1
@@ -224,7 +224,7 @@ func (r *EnrollmentRepository) Complete(ctx context.Context, studentID, enrollme
 		SELECT id, student_id, lesson_id, lesson_version_id, course_enrollment_id, mode,
 		       current_question_id, status, started_at, completed_at,
 		       last_activity_at, created_at, updated_at
-		FROM lesson_enrollments
+		FROM lessons.lesson_enrollments
 		WHERE id = $2 AND student_id = $1
 		FOR UPDATE
 	`, studentID, enrollmentID))
@@ -246,11 +246,11 @@ func (r *EnrollmentRepository) Complete(ctx context.Context, studentID, enrollme
 		var courseStatus string
 		if err := tx.QueryRow(ctx, `
 			SELECT ce.status
-			FROM course_enrollments ce
+			FROM lessons.course_enrollments ce
 			WHERE ce.id = $1
 			  AND ce.student_id = $2
 			  AND EXISTS (
-			      SELECT 1 FROM course_enrollment_lessons cel
+			      SELECT 1 FROM lessons.course_enrollment_lessons cel
 			      WHERE cel.course_enrollment_id = ce.id
 			        AND cel.lesson_id = $3
 			        AND cel.lesson_version_id = $4
@@ -270,8 +270,8 @@ func (r *EnrollmentRepository) Complete(ctx context.Context, studentID, enrollme
 	var totalQuestions, answeredQuestions int
 	if err := tx.QueryRow(ctx, `
 		SELECT count(q.id)::INTEGER, count(sa.id)::INTEGER
-		FROM lesson_questions q
-		LEFT JOIN student_answers sa
+		FROM lessons.lesson_questions q
+		LEFT JOIN lessons.student_answers sa
 		  ON sa.enrollment_id = $1
 		 AND sa.lesson_version_id = q.lesson_version_id
 		 AND sa.question_id = q.id
@@ -284,7 +284,7 @@ func (r *EnrollmentRepository) Complete(ctx context.Context, studentID, enrollme
 	}
 
 	enrollment, err = scanEnrollment(tx.QueryRow(ctx, `
-		UPDATE lesson_enrollments
+		UPDATE lessons.lesson_enrollments
 		SET status = 'completed', completed_at = now(),
 		    started_at = COALESCE(started_at, now()),
 		    last_activity_at = now(), updated_at = now()
@@ -298,19 +298,19 @@ func (r *EnrollmentRepository) Complete(ctx context.Context, studentID, enrollme
 	}
 	if enrollment.CourseEnrollmentID != nil {
 		if _, err := tx.Exec(ctx, `
-			UPDATE course_enrollments ce
+			UPDATE lessons.course_enrollments ce
 			SET status = 'completed', completed_at = now(), updated_at = now()
 			WHERE ce.id = $1
 			  AND ce.student_id = $2
 			  AND ce.status = 'in_progress'
 			  AND EXISTS (
-			      SELECT 1 FROM course_enrollment_lessons cel
+			      SELECT 1 FROM lessons.course_enrollment_lessons cel
 			      WHERE cel.course_enrollment_id = ce.id
 			  )
 			  AND NOT EXISTS (
 			      SELECT 1
-			      FROM course_enrollment_lessons cel
-			      LEFT JOIN lesson_enrollments lesson
+			      FROM lessons.course_enrollment_lessons cel
+			      LEFT JOIN lessons.lesson_enrollments lesson
 			        ON lesson.course_enrollment_id = cel.course_enrollment_id
 			       AND lesson.lesson_id = cel.lesson_id
 			       AND lesson.lesson_version_id = cel.lesson_version_id

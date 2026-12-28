@@ -6,9 +6,11 @@ on:
       - main
       - "migration/**"
       - "audit/**"
+      - "implementation/**"
   pull_request:
     branches:
       - main
+      - integration/postgresql-foundation
   workflow_dispatch:
 
 permissions:

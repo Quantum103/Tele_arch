@@ -28,10 +28,10 @@ type LessonQuestion = domain.LessonQuestion
 func (r *ContentRepository) ListPublishedLessonsByCourse(ctx context.Context, courseSlug string) ([]PublishedLesson, error) {
 	const query = `
 		SELECT c.title, l.id, lv.id, lv.version_number, cl.position, lv.title, lv.published_at
-		FROM courses c
-		JOIN course_lessons cl ON cl.course_id = c.id
-		JOIN lessons l ON l.id = cl.lesson_id
-		JOIN lesson_versions lv ON lv.lesson_id = l.id AND lv.status = 'published'
+		FROM lessons.courses c
+		JOIN lessons.course_lessons cl ON cl.course_id = c.id
+		JOIN lessons.lessons l ON l.id = cl.lesson_id
+		JOIN lessons.lesson_versions lv ON lv.lesson_id = l.id AND lv.status = 'published'
 		WHERE c.slug = $1 AND c.status = 'published'
 		ORDER BY cl.position
 	`
@@ -84,7 +84,7 @@ func (r *ContentRepository) listQuestionsForVersion(ctx context.Context, lessonV
 		return nil, ErrInvalidInput
 	}
 
-	const query = `
+	const staffQuery = `
 		SELECT
 			q.id,
 			q.lesson_version_id,
@@ -103,7 +103,7 @@ func (r *ContentRepository) listQuestionsForVersion(ctx context.Context, lessonV
 						'required', c.is_required
 					) ORDER BY c.sort_order
 				)
-				FROM question_criteria c
+				FROM lessons.question_criteria c
 				WHERE c.question_id = q.id
 			), '[]'::JSONB) AS criteria,
 			COALESCE((
@@ -115,7 +115,7 @@ func (r *ContentRepository) listQuestionsForVersion(ctx context.Context, lessonV
 						'is_correct', o.is_correct
 					) ORDER BY o.sort_order
 				)
-				FROM question_options o
+				FROM lessons.question_options o
 				WHERE o.question_id = q.id
 			), '[]'::JSONB) AS options,
 			COALESCE((
@@ -125,7 +125,7 @@ func (r *ContentRepository) listQuestionsForVersion(ctx context.Context, lessonV
 						'explanation', mistake.explanation
 					) ORDER BY mistake.sort_order
 				)
-				FROM question_common_mistakes mistake
+				FROM lessons.question_common_mistakes mistake
 				WHERE mistake.question_id = q.id
 			), '[]'::JSONB) AS common_mistakes,
 			COALESCE((
@@ -141,19 +141,74 @@ func (r *ContentRepository) listQuestionsForVersion(ctx context.Context, lessonV
 						'source_note', passage.source_note
 					) ORDER BY link.sort_order
 				)
-				FROM question_bible_passages link
-				JOIN bible_passages passage ON passage.id = link.passage_id
+				FROM lessons.question_bible_passages link
+				JOIN lessons.bible_passages passage ON passage.id = link.passage_id
 				WHERE link.question_id = q.id
 			), '[]'::JSONB) AS bible_passages,
 			q.created_at,
 			q.updated_at
-		FROM lesson_questions q
-		JOIN lesson_versions lv ON lv.id = q.lesson_version_id
+		FROM lessons.lesson_questions q
+		JOIN lessons.lesson_versions lv ON lv.id = q.lesson_version_id
 		WHERE q.lesson_version_id = $1 AND ($2 OR lv.status IN ('published', 'archived'))
 		ORDER BY q.question_number
 	`
 
-	rows, err := r.pool.Query(ctx, query, lessonVersionID, includeDraft)
+	const studentQuery = `
+		SELECT
+			q.id,
+			q.lesson_version_id,
+			q.question_number,
+			q.prompt,
+			''::text AS expected_answer,
+			q.answer_type,
+			NULL::text AS expected_explanation,
+			q.note,
+			'[]'::jsonb AS criteria,
+			COALESCE((
+				SELECT jsonb_agg(
+					jsonb_build_object(
+						'id', o.id,
+						'key', o.option_key,
+						'text', o.option_text
+					) ORDER BY o.sort_order
+				)
+				FROM lessons.question_options o
+				WHERE o.question_id = q.id
+			), '[]'::jsonb) AS options,
+			'[]'::jsonb AS common_mistakes,
+			COALESCE((
+				SELECT jsonb_agg(
+					jsonb_build_object(
+						'id', passage.id,
+						'book_name', passage.book_name,
+						'chapter', passage.chapter,
+						'start_verse', passage.start_verse,
+						'end_verse', passage.end_verse,
+						'translation_name', passage.translation_name,
+						'passage_text', passage.passage_text,
+						'source_note', passage.source_note
+					) ORDER BY link.sort_order
+				)
+				FROM lessons.question_bible_passages link
+				JOIN lessons.bible_passages passage ON passage.id = link.passage_id
+				WHERE link.question_id = q.id
+			), '[]'::jsonb) AS bible_passages,
+			q.created_at,
+			q.updated_at
+		FROM lessons.lesson_questions q
+		JOIN lessons.lesson_versions lv ON lv.id = q.lesson_version_id
+		WHERE q.lesson_version_id = $1 AND lv.status IN ('published', 'archived')
+		ORDER BY q.question_number
+	`
+
+	query := studentQuery
+	args := []any{lessonVersionID}
+	if includeDraft {
+		query = staffQuery
+		args = []any{lessonVersionID, true}
+	}
+
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, mapDatabaseError("получить вопросы версии урока", err)
 	}
@@ -216,7 +271,7 @@ func (r *ContentRepository) listQuestionsForVersion(ctx context.Context, lessonV
 	if len(questions) == 0 {
 		var versionExists bool
 		if err := r.pool.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM lesson_versions WHERE id = $1 AND ($2 OR status IN ('published', 'archived')))`,
+			`SELECT EXISTS (SELECT 1 FROM lessons.lesson_versions WHERE id = $1 AND ($2 OR status IN ('published', 'archived')))`,
 			lessonVersionID, includeDraft,
 		).Scan(&versionExists); err != nil {
 			return nil, mapDatabaseError("проверить версию урока", err)
