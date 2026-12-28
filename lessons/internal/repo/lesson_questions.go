@@ -487,12 +487,11 @@ func validateQuestionCreation(params *domain.CreateQuestionParams) error {
 	return nil
 }
 
-func cleanAnswerText(value string) any {
-	cleaned := strings.TrimSpace(value)
-	if cleaned == "" {
-		return nil
-	}
-	return cleaned
+func cleanAnswerText(value string) string {
+	// Choice questions intentionally have no free-text expected answer. Keep an
+	// empty string instead of SQL NULL so the published question schema remains
+	// non-null and readers can safely scan the field into a string.
+	return strings.TrimSpace(value)
 }
 
 func cleanOptional(value *string) any {
