@@ -510,6 +510,13 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, lessons
 AS $function$
 BEGIN
+    IF TG_OP = 'DELETE' THEN
+        IF OLD.status IN ('published', 'archived') THEN
+            RAISE EXCEPTION 'published lesson versions cannot be deleted'
+                USING ERRCODE = '55000';
+        END IF;
+        RETURN OLD;
+    END IF;
     IF OLD.status IN ('published', 'archived') AND (
         NEW.lesson_id IS DISTINCT FROM OLD.lesson_id
         OR NEW.version_number IS DISTINCT FROM OLD.version_number
@@ -529,6 +536,7 @@ BEGIN
         RAISE EXCEPTION 'archived lesson version cannot be reactivated' USING ERRCODE = '55000';
     END IF;
     IF OLD.status = 'draft' AND NEW.status = 'published' THEN
+        PERFORM 1 FROM lessons.lesson_questions WHERE lesson_version_id = OLD.id FOR UPDATE;
         IF NOT EXISTS (
             SELECT 1 FROM lessons.lesson_questions q WHERE q.lesson_version_id = OLD.id
         ) THEN
@@ -555,7 +563,7 @@ BEGIN
 END
 $function$;
 CREATE TRIGGER lessons_lesson_versions_immutable
-    BEFORE UPDATE ON lessons.lesson_versions
+    BEFORE UPDATE OR DELETE ON lessons.lesson_versions
     FOR EACH ROW EXECUTE FUNCTION lessons.protect_published_lesson_version();
 
 CREATE FUNCTION lessons.require_draft_question_parent()
@@ -564,54 +572,40 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, lessons
 AS $function$
 DECLARE
-    old_version_id bigint;
-    new_version_id bigint;
-    old_version_status text;
-    new_version_status text;
-    old_question_id bigint;
-    new_question_id bigint;
+    question_id_value bigint;
+    version_id_value bigint;
+    version_status text;
 BEGIN
     IF TG_TABLE_NAME = 'lesson_questions' THEN
-        IF TG_OP IN ('UPDATE', 'DELETE') THEN
-            old_version_id := OLD.lesson_version_id;
+        IF TG_OP = 'UPDATE' AND NEW.lesson_version_id IS DISTINCT FROM OLD.lesson_version_id THEN
+            RAISE EXCEPTION 'question cannot be moved between lesson versions; create a draft copy'
+                USING ERRCODE = '55000';
         END IF;
-        IF TG_OP IN ('INSERT', 'UPDATE') THEN
-            new_version_id := NEW.lesson_version_id;
-        END IF;
+        version_id_value := CASE WHEN TG_OP = 'DELETE' THEN OLD.lesson_version_id ELSE NEW.lesson_version_id END;
     ELSE
-        IF TG_OP IN ('UPDATE', 'DELETE') THEN
-            old_question_id := OLD.question_id;
+        IF TG_OP = 'UPDATE' AND NEW.question_id IS DISTINCT FROM OLD.question_id THEN
+            RAISE EXCEPTION 'question materials cannot be moved between questions'
+                USING ERRCODE = '55000';
         END IF;
-        IF TG_OP IN ('INSERT', 'UPDATE') THEN
-            new_question_id := NEW.question_id;
-        END IF;
-        IF old_question_id IS NOT NULL THEN
-            SELECT lesson_version_id INTO old_version_id
-              FROM lessons.lesson_questions WHERE id = old_question_id;
-        END IF;
-        IF new_question_id IS NOT NULL THEN
-            SELECT lesson_version_id INTO new_version_id
-              FROM lessons.lesson_questions WHERE id = new_question_id;
+        question_id_value := CASE WHEN TG_OP = 'DELETE' THEN OLD.question_id ELSE NEW.question_id END;
+        SELECT lesson_version_id INTO version_id_value
+          FROM lessons.lesson_questions
+         WHERE id = question_id_value;
+        IF version_id_value IS NULL AND TG_OP = 'DELETE' THEN
+            -- The parent question has already been removed as part of its
+            -- ON DELETE CASCADE. The parent's own trigger validated draft state.
+            RETURN OLD;
         END IF;
     END IF;
 
-    IF old_version_id IS NOT NULL THEN
-        SELECT status INTO old_version_status
-          FROM lessons.lesson_versions WHERE id = old_version_id;
-        IF old_version_status IS DISTINCT FROM 'draft' THEN
-            RAISE EXCEPTION 'published lesson version content is immutable'
-                USING ERRCODE = '55000';
-        END IF;
+    SELECT status INTO version_status
+      FROM lessons.lesson_versions
+     WHERE id = version_id_value
+     FOR UPDATE;
+    IF version_status IS DISTINCT FROM 'draft' THEN
+        RAISE EXCEPTION 'published lesson version content is immutable'
+            USING ERRCODE = '55000';
     END IF;
-    IF new_version_id IS NOT NULL THEN
-        SELECT status INTO new_version_status
-          FROM lessons.lesson_versions WHERE id = new_version_id;
-        IF new_version_status IS DISTINCT FROM 'draft' THEN
-            RAISE EXCEPTION 'published lesson version content is immutable'
-                USING ERRCODE = '55000';
-        END IF;
-    END IF;
-
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
 END
