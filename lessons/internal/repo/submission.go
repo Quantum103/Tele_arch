@@ -43,7 +43,7 @@ func (r *AnswerRepository) Submit(ctx context.Context, params AnswerSubmission) 
 	var courseEnrollmentID pgtype.Int8
 	if err := tx.QueryRow(ctx, `
 		SELECT lesson_id, lesson_version_id, status, course_enrollment_id, mode
-		FROM lesson_enrollments
+		FROM lessons.lesson_enrollments
 		WHERE id = $1 AND student_id = $2
 		FOR UPDATE
 	`, params.EnrollmentID, params.StudentID).Scan(
@@ -67,12 +67,12 @@ func (r *AnswerRepository) Submit(ctx context.Context, params AnswerSubmission) 
 			SELECT ce.status,
 			       EXISTS (
 			           SELECT 1
-			           FROM course_enrollment_lessons cel
+			           FROM lessons.course_enrollment_lessons cel
 			           WHERE cel.course_enrollment_id = ce.id
 			             AND cel.lesson_id = $3
 			             AND cel.lesson_version_id = $4
 			       )
-			FROM course_enrollments ce
+			FROM lessons.course_enrollments ce
 			WHERE ce.id = $1 AND ce.student_id = $2
 			FOR UPDATE
 		`, courseEnrollmentID.Int64, params.StudentID, lessonID, lessonVersionID).Scan(
@@ -91,8 +91,8 @@ func (r *AnswerRepository) Submit(ctx context.Context, params AnswerSubmission) 
 	var answerType string
 	if err := tx.QueryRow(ctx, `
 		SELECT q.answer_type
-		FROM lesson_questions q
-		JOIN lesson_versions lv ON lv.id = q.lesson_version_id
+		FROM lessons.lesson_questions q
+		JOIN lessons.lesson_versions lv ON lv.id = q.lesson_version_id
 		WHERE q.id = $1
 		  AND q.lesson_version_id = $2
 		  AND lv.status IN ('published', 'archived')
@@ -123,7 +123,7 @@ func (r *AnswerRepository) Submit(ctx context.Context, params AnswerSubmission) 
 		var validCount int
 		if err := tx.QueryRow(ctx, `
 			SELECT count(*)
-			FROM question_options
+			FROM lessons.question_options
 			WHERE question_id = $1 AND id = ANY($2::bigint[])
 		`, params.QuestionID, params.SelectedOptionIDs).Scan(&validCount); err != nil {
 			return SavedAnswer{}, mapDatabaseError("проверить варианты ответа", err)
@@ -141,12 +141,12 @@ func (r *AnswerRepository) Submit(ctx context.Context, params AnswerSubmission) 
 			       aa.processing_status, sa.updated_at,
 			       COALESCE((
 			           SELECT array_agg(ao.option_id ORDER BY qo.sort_order)
-			           FROM answer_attempt_options ao
-			           JOIN question_options qo ON qo.id = ao.option_id AND qo.question_id = ao.question_id
+			           FROM lessons.answer_attempt_options ao
+			           JOIN lessons.question_options qo ON qo.id = ao.option_id AND qo.question_id = ao.question_id
 			           WHERE ao.attempt_id = aa.id
 			       ), ARRAY[]::BIGINT[])
-			FROM answer_attempts aa
-			JOIN student_answers sa ON sa.id = aa.answer_id
+			FROM lessons.answer_attempts aa
+			JOIN lessons.student_answers sa ON sa.id = aa.answer_id
 			WHERE aa.enrollment_id = $1 AND aa.idempotency_key = $2::uuid
 		`, params.EnrollmentID, params.IdempotencyKey).Scan(
 			&replay.AttemptID, &replay.AnswerID, &previousQuestionID, &replay.AnswerText,
@@ -170,7 +170,7 @@ func (r *AnswerRepository) Submit(ctx context.Context, params AnswerSubmission) 
 	var answerID int64
 	var answerUpdatedAt pgtype.Timestamptz
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO student_answers (enrollment_id, lesson_version_id, question_id, answer_text)
+		INSERT INTO lessons.student_answers (enrollment_id, lesson_version_id, question_id, answer_text)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (enrollment_id, question_id)
 		DO UPDATE SET answer_text = EXCLUDED.answer_text, updated_at = now()
@@ -179,11 +179,11 @@ func (r *AnswerRepository) Submit(ctx context.Context, params AnswerSubmission) 
 		return SavedAnswer{}, mapDatabaseError("сохранить текущий ответ", err)
 	}
 
-	if _, err := tx.Exec(ctx, "DELETE FROM student_answer_options WHERE answer_id = $1", answerID); err != nil {
+	if _, err := tx.Exec(ctx, "DELETE FROM lessons.student_answer_options WHERE answer_id = $1", answerID); err != nil {
 		return SavedAnswer{}, mapDatabaseError("обновить выбранные варианты", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO student_answer_options (answer_id, question_id, option_id)
+		INSERT INTO lessons.student_answer_options (answer_id, question_id, option_id)
 		SELECT $1, $2, selected.option_id
 		FROM unnest($3::bigint[]) AS selected(option_id)
 	`, answerID, params.QuestionID, params.SelectedOptionIDs); err != nil {
@@ -191,7 +191,7 @@ func (r *AnswerRepository) Submit(ctx context.Context, params AnswerSubmission) 
 	}
 
 	if _, err := tx.Exec(ctx, `
-		UPDATE lesson_enrollments
+		UPDATE lessons.lesson_enrollments
 		SET current_question_id = $2,
 		    status = CASE WHEN status IN ('not_started', 'paused', 'completed') THEN 'in_progress' ELSE status END,
 		    completed_at = NULL,
@@ -209,7 +209,7 @@ func (r *AnswerRepository) Submit(ctx context.Context, params AnswerSubmission) 
 	}
 	var attemptID int64
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO answer_attempts (
+		INSERT INTO lessons.answer_attempts (
 			answer_id, enrollment_id, lesson_version_id, question_id,
 			idempotency_key, submitted_answer_text, processing_status
 		)
@@ -220,7 +220,7 @@ func (r *AnswerRepository) Submit(ctx context.Context, params AnswerSubmission) 
 		return SavedAnswer{}, mapDatabaseError("создать историю попыток", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO answer_attempt_options (attempt_id, question_id, option_id)
+		INSERT INTO lessons.answer_attempt_options (attempt_id, question_id, option_id)
 		SELECT $1, $2, selected.option_id
 		FROM unnest($3::bigint[]) AS selected(option_id)
 	`, attemptID, params.QuestionID, params.SelectedOptionIDs); err != nil {
@@ -248,12 +248,12 @@ func (r *AnswerRepository) GetSavedAnswer(ctx context.Context, studentID, enroll
 	err := r.pool.QueryRow(ctx, `
 		SELECT sa.id, sa.answer_text, sa.updated_at,
 		       latest_attempt.id, latest_attempt.processing_status
-		FROM student_answers sa
-		JOIN lesson_enrollments le
+		FROM lessons.student_answers sa
+		JOIN lessons.lesson_enrollments le
 		  ON le.id = sa.enrollment_id AND le.lesson_version_id = sa.lesson_version_id
 		LEFT JOIN LATERAL (
 			SELECT id, processing_status
-			FROM answer_attempts
+			FROM lessons.answer_attempts
 			WHERE answer_id = sa.id
 			ORDER BY created_at DESC, id DESC
 			LIMIT 1
@@ -277,8 +277,8 @@ func (r *AnswerRepository) GetSavedAnswer(ctx context.Context, studentID, enroll
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT sao.option_id
-		FROM student_answer_options sao
-		JOIN question_options qo ON qo.id = sao.option_id AND qo.question_id = sao.question_id
+		FROM lessons.student_answer_options sao
+		JOIN lessons.question_options qo ON qo.id = sao.option_id AND qo.question_id = sao.question_id
 		WHERE sao.answer_id = $1
 		ORDER BY qo.sort_order
 	`, answer.AnswerID)
