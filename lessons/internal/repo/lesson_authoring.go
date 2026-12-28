@@ -23,7 +23,7 @@ func (r *CatalogRepository) CreateDraftLesson(ctx context.Context, params domain
 		description = value
 	}
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return domain.Lesson{}, mapDatabaseError("начать транзакцию создания урока", err)
 	}
@@ -132,7 +132,7 @@ func (r *CatalogRepository) ImportDraftLesson(ctx context.Context, params domain
 		questions[index] = question
 	}
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return domain.Lesson{}, mapDatabaseError("начать транзакцию импорта урока", err)
 	}
@@ -261,7 +261,7 @@ func (r *CatalogRepository) UpdateDraftLessonVersion(ctx context.Context, versio
 		}
 	}
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return mapDatabaseError("начать изменение черновой версии урока", err)
 	}
@@ -315,7 +315,7 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 	if lessonID <= 0 || createdByStaffID < 0 {
 		return domain.Lesson{}, ErrInvalidInput
 	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return domain.Lesson{}, mapDatabaseError("начать создание версии урока", err)
 	}
