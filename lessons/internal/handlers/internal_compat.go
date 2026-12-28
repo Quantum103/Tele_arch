@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/Quantum103/Tele_arch/lessons/internal/domain"
-	"github.com/Quantum103/Tele_arch/shared/pkg/rlscontext"
+	"github.com/Quantum103/Tele_arch/lessons/internal/rlscontext"
 )
 
 // internalCompatibilityRoutes exposes the service-to-service DTO contract used by
