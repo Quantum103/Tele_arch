@@ -333,10 +333,25 @@ func TestLessonsPublishedSnapshotsAndCourseInvariants(t *testing.T) {
 	var firstQuestionID int64
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO lessons.lesson_questions(lesson_version_id, question_number, prompt, answer_type)
-		VALUES ($1, 1, 'Question one', 'free_text')
+		VALUES ($1, 1, 'Question one', 'single_choice')
 		RETURNING id
 	`, firstVersionID).Scan(&firstQuestionID); err != nil {
 		t.Fatalf("insert first draft question: %v", err)
+	}
+	var firstOptionID, secondOptionID int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.question_options(question_id, option_key, option_text, sort_order, is_correct)
+		VALUES ($1, 'a', 'Correct option', 1, true)
+		RETURNING id
+	`, firstQuestionID).Scan(&firstOptionID); err != nil {
+		t.Fatalf("insert correct question option: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.question_options(question_id, option_key, option_text, sort_order, is_correct)
+		VALUES ($1, 'b', 'Incorrect option', 2, false)
+		RETURNING id
+	`, firstQuestionID).Scan(&secondOptionID); err != nil {
+		t.Fatalf("insert incorrect question option: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE lessons.lesson_versions SET status = 'published' WHERE id = $1
@@ -381,7 +396,7 @@ func TestLessonsPublishedSnapshotsAndCourseInvariants(t *testing.T) {
 	var courseEnrollmentID int64
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO lessons.course_enrollments(student_id, course_id, run_number, mode, status)
-		VALUES ($1, $2, 1, 'ai', 'in_progress')
+		VALUES ($1, $2, 1, 'curator', 'in_progress')
 		RETURNING id
 	`, externalStudentID, courseID).Scan(&courseEnrollmentID); err != nil {
 		t.Fatalf("insert course enrollment: %v", err)
@@ -397,6 +412,73 @@ func TestLessonsPublishedSnapshotsAndCourseInvariants(t *testing.T) {
 		SET lesson_version_id = $1
 		WHERE course_enrollment_id = $2 AND lesson_id = $3
 	`, firstVersionID+1, courseEnrollmentID, lessonID)
+
+	var lessonEnrollmentID, answerID, attemptID int64
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.lesson_enrollments(
+			student_id, lesson_id, lesson_version_id, course_enrollment_id, mode,
+			current_question_id, status, started_at, completed_at
+		)
+		VALUES ($1, $2, $3, $4, 'curator', $5, 'completed', now(), now())
+		RETURNING id
+	`, externalStudentID, lessonID, firstVersionID, courseEnrollmentID, firstQuestionID).Scan(&lessonEnrollmentID); err != nil {
+		t.Fatalf("insert completed lesson enrollment: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.student_answers(enrollment_id, lesson_version_id, question_id, answer_text)
+		VALUES ($1, $2, $3, '')
+		RETURNING id
+	`, lessonEnrollmentID, firstVersionID, firstQuestionID).Scan(&answerID); err != nil {
+		t.Fatalf("insert current student answer: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO lessons.student_answer_options(answer_id, question_id, option_id)
+		VALUES ($1, $2, $3)
+	`, answerID, firstQuestionID, firstOptionID); err != nil {
+		t.Fatalf("insert current selected option: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO lessons.answer_attempts(
+			answer_id, enrollment_id, lesson_version_id, question_id, idempotency_key,
+			submitted_answer_text, processing_status
+		)
+		VALUES ($1, $2, $3, $4, '00000000-0000-4000-8000-000000000001', '', 'pending')
+		RETURNING id
+	`, answerID, lessonEnrollmentID, firstVersionID, firstQuestionID).Scan(&attemptID); err != nil {
+		t.Fatalf("insert immutable answer attempt: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO lessons.answer_attempt_options(attempt_id, question_id, option_id)
+		VALUES ($1, $2, $3)
+	`, attemptID, firstQuestionID, firstOptionID); err != nil {
+		t.Fatalf("insert answer attempt option snapshot: %v", err)
+	}
+	expectSavepointFailure(t, ctx, tx, "duplicate_answer_idempotency_key", `
+		INSERT INTO lessons.answer_attempts(
+			answer_id, enrollment_id, lesson_version_id, question_id, idempotency_key,
+			submitted_answer_text, processing_status
+		)
+		VALUES ($1, $2, $3, $4, '00000000-0000-4000-8000-000000000001', '', 'pending')
+	`, answerID, lessonEnrollmentID, firstVersionID, firstQuestionID)
+	expectSavepointFailure(t, ctx, tx, "answer_attempt_snapshot_immutable", `
+		UPDATE lessons.answer_attempts SET submitted_answer_text = 'tampered' WHERE id = $1
+	`, attemptID)
+	expectSavepointFailure(t, ctx, tx, "attempt_option_snapshot_immutable", `
+		UPDATE lessons.answer_attempt_options SET option_id = $1 WHERE attempt_id = $2
+	`, secondOptionID, attemptID)
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO lessons.answer_attempt_reviews(answer_attempt_id, curator_staff_id, decision, feedback)
+		VALUES ($1, 9001, 'approved', '')
+	`, attemptID); err != nil {
+		t.Fatalf("insert curator review record: %v", err)
+	}
+	expectSavepointFailure(t, ctx, tx, "curator_review_history_immutable", `
+		UPDATE lessons.answer_attempt_reviews SET decision = 'needs_revision' WHERE answer_attempt_id = $1
+	`, attemptID)
+	expectSavepointFailure(t, ctx, tx, "duplicate_curator_review", `
+		INSERT INTO lessons.answer_attempt_reviews(answer_attempt_id, curator_staff_id, decision, feedback)
+		VALUES ($1, 9001, 'approved', '')
+	`, attemptID)
 
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO lessons.lesson_versions(lesson_id, version_number, title, status)
