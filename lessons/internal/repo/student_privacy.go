@@ -96,13 +96,13 @@ func (r *DashboardStatisticsRepository) DeleteStudentLearningData(ctx context.Co
 		name string
 		sql  string
 	}{
-		{"answer attempt options", `DELETE FROM lessons.answer_attempt_options ao USING answer_attempts aa, lesson_enrollments le WHERE ao.attempt_id = aa.id AND aa.enrollment_id = le.id AND le.student_id = $1`},
-		{"answer attempt reviews", `DELETE FROM lessons.answer_attempt_reviews review USING answer_attempts aa, lesson_enrollments le WHERE review.answer_attempt_id = aa.id AND aa.enrollment_id = le.id AND le.student_id = $1`},
-		{"student answer options", `DELETE FROM lessons.student_answer_options sao USING student_answers sa, lesson_enrollments le WHERE sao.answer_id = sa.id AND sa.enrollment_id = le.id AND le.student_id = $1`},
+		{"answer attempt options", `DELETE FROM lessons.answer_attempt_options ao USING lessons.answer_attempts aa, lessons.lesson_enrollments le WHERE ao.attempt_id = aa.id AND aa.enrollment_id = le.id AND le.student_id = $1`},
+		{"answer attempt reviews", `DELETE FROM lessons.answer_attempt_reviews review USING lessons.answer_attempts aa, lessons.lesson_enrollments le WHERE review.answer_attempt_id = aa.id AND aa.enrollment_id = le.id AND le.student_id = $1`},
+		{"student answer options", `DELETE FROM lessons.student_answer_options sao USING lessons.student_answers sa, lessons.lesson_enrollments le WHERE sao.answer_id = sa.id AND sa.enrollment_id = le.id AND le.student_id = $1`},
 		{"answer attempts", `DELETE FROM lessons.answer_attempts aa USING lesson_enrollments le WHERE aa.enrollment_id = le.id AND le.student_id = $1`},
 		{"student answers", `DELETE FROM lessons.student_answers sa USING lesson_enrollments le WHERE sa.enrollment_id = le.id AND le.student_id = $1`},
 		{"lesson enrollments", `DELETE FROM lessons.lesson_enrollments WHERE student_id = $1`},
-		{"course enrollment lessons", `DELETE FROM lessons.course_enrollment_lessons cel USING course_enrollments ce WHERE cel.course_enrollment_id = ce.id AND ce.student_id = $1`},
+		{"course enrollment lessons", `DELETE FROM lessons.course_enrollment_lessons cel USING lessons.course_enrollments ce WHERE cel.course_enrollment_id = ce.id AND ce.student_id = $1`},
 		{"course enrollments", `DELETE FROM lessons.course_enrollments WHERE student_id = $1`},
 	}
 	for _, statement := range statements {
