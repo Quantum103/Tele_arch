@@ -24,7 +24,7 @@ func (r *CatalogRepository) CreateDraftCourse(ctx context.Context, params domain
 		description = strings.TrimSpace(*params.Description)
 	}
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return domain.Course{}, mapDatabaseError("начать транзакцию создания курса", err)
 	}
@@ -145,7 +145,7 @@ func (r *CatalogRepository) ListCourseCategoriesForStaff(ctx context.Context) ([
 		GROUP BY cc.id, cc.title, cc.sort_order
 		ORDER BY cc.sort_order, cc.title, cc.id
 	`
-	rows, err := r.pool.Query(ctx, query)
+	rows, err := r.systemPool.Query(ctx, query)
 	if err != nil {
 		return nil, mapDatabaseError("получить категории для администратора", err)
 	}
@@ -169,7 +169,7 @@ func (r *CatalogRepository) CreateCourseCategory(ctx context.Context, title stri
 	if title == "" || len(title) > 120 || createdByStaffID <= 0 {
 		return domain.CourseCategory{}, ErrInvalidInput
 	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return domain.CourseCategory{}, mapDatabaseError("начать создание категории", err)
 	}
