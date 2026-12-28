@@ -155,6 +155,10 @@ func TestLessonsRuntimeRLSIsolation(t *testing.T) {
 		t.Fatalf("RLS returned student rows %v; want only %d despite forged unsigned GUCs", visible, studentA)
 	}
 
+	if _, err := tx.Exec(ctx, "SAVEPOINT cross_student_insert"); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("create cross-student insert savepoint: %v", err)
+	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO lessons.course_enrollments(student_id, course_id, run_number, mode, status)
 		VALUES ($1, $2, 99, 'ai', 'in_progress')
@@ -163,9 +167,21 @@ func TestLessonsRuntimeRLSIsolation(t *testing.T) {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("runtime inserted a course enrollment for another student")
 	}
-	if pgErr, ok := err.(*pgconn.PgError); ok && pgErr.Code != "42501" {
+	pgErr, ok := err.(*pgconn.PgError)
+	if !ok || pgErr.Code != "42501" {
 		_ = tx.Rollback(ctx)
-		t.Fatalf("cross-student insert returned SQLSTATE %s, want 42501", pgErr.Code)
+		if ok {
+			t.Fatalf("cross-student insert returned SQLSTATE %s, want 42501", pgErr.Code)
+		}
+		t.Fatalf("cross-student insert returned non-PostgreSQL error: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT cross_student_insert"); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("rollback rejected cross-student insert: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT cross_student_insert"); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("release cross-student insert savepoint: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit signed student transaction: %v", err)
