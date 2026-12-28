@@ -58,9 +58,18 @@ Lessons calls User Service through the existing internal service client for stud
 
 ### Signed student RLS context — integration dependency
 
-Lessons now accepts a `rls_context_token` field on an internal User student DTO, attaches it to request context, and writes it only as transaction-local `app.rls_context`. The repository wrapper fails closed when a student-scoped transaction has no token. It does not derive identity from `app.rls_student_id` or `app.rls_telegram_id`.
+Lessons does not accept a pre-signed token in the Student DTO and does not cache or reuse a token across transactions. C2 tokens are bound to both `txid_current()` and `pg_backend_pid()`; reusing a token from an HTTP identity response in another repository transaction would be invalid and unsafe.
 
-**The current User Service branch does not yet issue/return `rls_context_token`.** Its Student DTO and the current `GET /internal/v1/users/students/{id}` and `GET /internal/v1/users/students/by-telegram-id/{id}` handlers do not provide this field. C2's Go signer requires transaction ID and backend PID from the same Lessons transaction, while the HMAC signing key is not mounted into ordinary service containers. The User-issued, transaction-bound token exchange/signing contract therefore must be integrated by the User/Auth/Platform owners before student runtime flows can pass RLS. Until then Lessons student endpoints return service-unavailable instead of falling back to unsigned GUCs. This is an intentional fail-closed behavior, not a completed cross-service token exchange.
+The repository wrapper exposes an injectable `StudentRLSContextIssuer` contract. For each student-scoped operation it:
+1. begins the selected `lessons_runtime` transaction;
+2. reads `txid_current()` and `pg_backend_pid()` from that exact transaction;
+3. asks the trusted issuer for a short-lived User-origin token bound to the student ID, transaction ID and backend PID;
+4. sets the returned token only with transaction-local `set_config('app.rls_context', token, true)`;
+5. fails closed and rolls back with `ErrDatabaseContextUnavailable` if no trusted issuer is configured or signing fails.
+
+The repository constructors accept an optional issuer for a future approved implementation. **No concrete issuer is wired in this branch.** C2 explicitly says the canonical signer is not integrated into Auth/User/Lessons and the HMAC key is not mounted into ordinary service containers. The current User Service Student DTO and identity endpoints also do not expose an approved token-signing contract. Lessons must not sign as `issuer=user`, read the protected HMAC key itself, or fall back to unsigned `app.rls_student_id`/`app.rls_telegram_id` settings.
+
+As a result, student-scoped PostgreSQL operations currently return service-unavailable (HTTP 503) until a trusted signer implementation is provisioned and injected. Identity lookup/authorization may still succeed, but access to RLS-protected student rows remains unavailable. This is an explicit integration blocker, not a completed User Service token exchange.
 
 ## 6. Answers and curator review
 
@@ -127,7 +136,7 @@ GOWORK=off go vet ./...
 GOWORK=off go build ./...
 ```
 
-The real-PostgreSQL RLS integration test is opt-in and requires a disposable database with migrations 000001/000002 applied, an active C2 HMAC key provisioned, and both roles configured:
+The real-PostgreSQL RLS integration test is opt-in and requires a disposable database with migrations 000001/000002 applied, an active C2 HMAC key provisioned, and both roles configured. The test signs a User-origin context directly with the existing C2 signer only inside the disposable test harness; production Lessons code does not mint that token:
 
 ```sh
 LESSONS_TEST_RUNTIME_DATABASE_URL='postgres://lessons_runtime:...@localhost:5432/tele_arch?sslmode=disable' \
@@ -137,7 +146,7 @@ LESSONS_TEST_CONTEXT_KEY_ID='[provisioned-key-id]' \
 GOWORK=off go test ./internal/database -run TestLessonsRuntimeRLSIsolation -count=1 -v
 ```
 
-This test verifies runtime role flags, signed student row isolation, ignored unsigned GUC spoofing, cross-student insert denial, transaction replay denial and transaction-local context cleanup. Use only a disposable database: the test creates and removes course/category/enrollment fixtures.
+This test verifies runtime/system role flags, signed student row isolation, ignored unsigned GUC spoofing, cross-student insert denial, invalid HMAC, transaction replay denial and transaction-local context cleanup. A second real-PostgreSQL test verifies course/version publication, immutable question/version snapshots, unique course order, answer-attempt idempotency, immutable answer snapshots and curator review history. A repository wrapper test verifies the injectable signer receives the exact active transaction ID/backend and settings are cleared after COMMIT/ROLLBACK. Use only a disposable database: the test creates and removes course/category/enrollment fixtures.
 
 Migration integration tests are part of the shared PostgreSQL Migration Engine suite and must execute against a disposable PostgreSQL 18 instance:
 
@@ -150,7 +159,7 @@ TELE_ARCH_MIGRATION_TEST_DATABASE_URL='postgres://postgres:...@localhost:5432/te
 
 ## 12. Outstanding integration requirements
 
-1. User Service must issue a User-origin signed context token bound to the exact Lessons transaction/backend and return it through its internal student/learning-context contract. Lessons intentionally fails closed until then.
+1. Implement and securely provision a trusted `StudentRLSContextIssuer` that obtains a User-origin signature for each exact active Lessons transaction/backend. The current branch contains the injection contract and transaction binding but no concrete issuer; student RLS operations intentionally fail closed until it is provided.
 2. Run the Lessons module's Go test/vet/build using Go 1.27 and run the real PostgreSQL RLS test with a provisioned C2 key.
 3. Validate migration 000002 by the shared Runner on PostgreSQL 18, including checksum/history and second-run idempotency.
 4. Implement a Platform audit outbox relay/ingestion contract; `lessons.audit_outbox` is durable local state but is not yet drained into `platform.audit_events`.
