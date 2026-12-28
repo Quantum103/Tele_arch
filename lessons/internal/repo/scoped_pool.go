@@ -3,7 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
-	"strconv"
+	"github.com/Quantum103/Tele_arch/shared/pkg/rlscontext"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -41,8 +41,9 @@ func withTelegramRLS(ctx context.Context, telegramID int64) context.Context {
 	return context.WithValue(ctx, studentRLSContextKey{}, studentRLSIdentity{telegramID: telegramID})
 }
 
-// scopedPool is deny-by-default: calls without a student or explicit trusted
-// context use bible_runtime. Only withSystemAccess selects the BYPASSRLS pool.
+// scopedPool is deny-by-default: student operations use lessons_runtime with a
+// User-issued, transaction-bound signed RLS token. Explicitly authorized service
+// operations may select lessons_system; no unsigned GUC can establish identity.
 type scopedPool struct {
 	studentPool *pgxpool.Pool
 	systemPool  *pgxpool.Pool
@@ -67,8 +68,8 @@ func (p *scopedPool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 		return nil, errors.New("conflicting PostgreSQL student and system access contexts")
 	}
 
-	// Unmarked calls deliberately remain on bible_runtime. Only repository
-	// methods that explicitly opt into withSystemAccess can use bible_system.
+	// Unmarked calls deliberately remain on lessons_runtime. Only repository
+	// methods that explicitly opt into withSystemAccess can use lessons_system.
 	selectedPool := p.studentPool
 	if systemScoped {
 		selectedPool = p.systemPool
@@ -82,24 +83,20 @@ func (p *scopedPool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	}
 
 	if studentScoped {
+			token, ok := rlscontext.TokenFromContext(ctx)
+		if !ok {
+			_ = tx.Rollback(ctx)
+			return nil, errors.New("student-scoped PostgreSQL operation requires a User-issued signed RLS context token")
+		}
 		_, err = tx.Exec(ctx, `
-			SELECT
-				set_config('app.rls_student_id', $1, true),
-				set_config('app.rls_telegram_id', $2, true)
-		`, scopeID(identity.studentID), scopeID(identity.telegramID))
+			SELECT set_config('app.rls_context', $1, true)
+		`, token)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return nil, err
 		}
 	}
 	return tx, nil
-}
-
-func scopeID(value int64) string {
-	if value <= 0 {
-		return ""
-	}
-	return strconv.FormatInt(value, 10)
 }
 
 func (p *scopedPool) Begin(ctx context.Context) (pgx.Tx, error) {
