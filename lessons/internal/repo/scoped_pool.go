@@ -3,9 +3,9 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/Quantum103/Tele_arch/lessons/internal/domain"
-	"github.com/Quantum103/Tele_arch/lessons/internal/rlscontext"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -22,6 +22,13 @@ type studentRLSIdentity struct {
 type studentRLSContextKey struct{}
 
 type systemRLSContextKey struct{}
+
+// StudentRLSContextIssuer is implemented only by a trusted signer. The signer
+// receives metadata from the exact active transaction and must issue a unique,
+// short-lived token bound to that transaction and backend.
+type StudentRLSContextIssuer interface {
+	IssueStudentContext(ctx context.Context, studentID, transactionID int64, backendPID int32) (string, error)
+}
 
 // withSystemAccess is reserved for repository operations that have their own
 // staff/service authorization checks. Missing a student scope never grants it.
@@ -49,6 +56,7 @@ func withTelegramRLS(ctx context.Context, telegramID int64) context.Context {
 type scopedPool struct {
 	studentPool *pgxpool.Pool
 	systemPool  *pgxpool.Pool
+	issuer      StudentRLSContextIssuer
 }
 
 // newScopedPool keeps the existing one-pool constructor useful for focused tests.
@@ -56,8 +64,12 @@ func newScopedPool(pool *pgxpool.Pool) *scopedPool {
 	return newScopedPoolWithPools(pool, pool)
 }
 
-func newScopedPoolWithPools(studentPool, systemPool *pgxpool.Pool) *scopedPool {
-	return &scopedPool{studentPool: studentPool, systemPool: systemPool}
+func newScopedPoolWithPools(studentPool, systemPool *pgxpool.Pool, issuers ...StudentRLSContextIssuer) *scopedPool {
+	var issuer StudentRLSContextIssuer
+	if len(issuers) > 0 {
+		issuer = issuers[0]
+	}
+	return &scopedPool{studentPool: studentPool, systemPool: systemPool, issuer: issuer}
 }
 
 func (p *scopedPool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
@@ -85,9 +97,22 @@ func (p *scopedPool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	}
 
 	if studentScoped {
-			token, ok := rlscontext.TokenFromContext(ctx)
-		if !ok {
+		if p.issuer == nil {
 			_ = tx.Rollback(ctx)
+			return nil, domain.ErrDatabaseContextUnavailable
+		}
+		var transactionID int64
+		var backendPID int32
+		if err := tx.QueryRow(ctx, `SELECT txid_current(), pg_backend_pid()`).Scan(&transactionID, &backendPID); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, err
+		}
+		token, err := p.issuer.IssueStudentContext(ctx, identity.studentID, transactionID, backendPID)
+		if err != nil || token == "" {
+			_ = tx.Rollback(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("%w: trusted signer unavailable: %v", domain.ErrDatabaseContextUnavailable, err)
+			}
 			return nil, domain.ErrDatabaseContextUnavailable
 		}
 		_, err = tx.Exec(ctx, `
