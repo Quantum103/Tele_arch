@@ -31,7 +31,7 @@ func (r *CatalogRepository) CreateDraftLesson(ctx context.Context, params domain
 
 	var courseTitle, courseStatus string
 	if err := tx.QueryRow(ctx, `
-		SELECT title, status FROM courses WHERE id = $1 FOR UPDATE
+		SELECT title, status FROM lessons.courses WHERE id = $1 FOR UPDATE
 	`, params.CourseID).Scan(&courseTitle, &courseStatus); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Lesson{}, ErrNotFound
@@ -45,31 +45,31 @@ func (r *CatalogRepository) CreateDraftLesson(ctx context.Context, params domain
 	var position int
 	if err := tx.QueryRow(ctx, `
 		SELECT COALESCE(MAX(position), 0) + 1
-		FROM course_lessons WHERE course_id = $1
+		FROM lessons.course_lessons WHERE course_id = $1
 	`, params.CourseID).Scan(&position); err != nil {
 		return domain.Lesson{}, mapDatabaseError("определить позицию нового урока", err)
 	}
 
 	var lessonID, versionID int64
-	if err := tx.QueryRow(ctx, "INSERT INTO lessons DEFAULT VALUES RETURNING id").Scan(&lessonID); err != nil {
+	if err := tx.QueryRow(ctx, "INSERT INTO lessons.lessons DEFAULT VALUES RETURNING id").Scan(&lessonID); err != nil {
 		return domain.Lesson{}, mapDatabaseError("создать урок", err)
 	}
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO lesson_versions (lesson_id, version_number, title, description, status, created_by_staff_id)
+		INSERT INTO lessons.lesson_versions (lesson_id, version_number, title, description, status, created_by_staff_id)
 		VALUES ($1, 1, $2, $3, 'draft', NULLIF($4, 0))
 		RETURNING id
 	`, lessonID, params.Title, description, params.CreatedByStaffID).Scan(&versionID); err != nil {
 		return domain.Lesson{}, mapDatabaseError("создать черновую версию урока", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO course_lessons (course_id, lesson_id, position)
+		INSERT INTO lessons.course_lessons (course_id, lesson_id, position)
 		VALUES ($1, $2, $3)
 	`, params.CourseID, lessonID, position); err != nil {
 		return domain.Lesson{}, mapDatabaseError("добавить урок в курс", err)
 	}
 	if params.CreatedByStaffID > 0 {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+			INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 			VALUES ($1, 'lesson.draft.create', 'lesson', $2,
 			        jsonb_build_object('course_id', $3::bigint, 'version_number', 1, 'status', 'draft'))
 		`, params.CreatedByStaffID, lessonID, params.CourseID); err != nil {
@@ -140,7 +140,7 @@ func (r *CatalogRepository) ImportDraftLesson(ctx context.Context, params domain
 
 	var courseTitle, courseStatus string
 	if err := tx.QueryRow(ctx, `
-		SELECT title, status FROM courses WHERE id = $1 FOR UPDATE
+		SELECT title, status FROM lessons.courses WHERE id = $1 FOR UPDATE
 	`, params.CourseID).Scan(&courseTitle, &courseStatus); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Lesson{}, ErrNotFound
@@ -154,24 +154,24 @@ func (r *CatalogRepository) ImportDraftLesson(ctx context.Context, params domain
 	var position int
 	if err := tx.QueryRow(ctx, `
 		SELECT COALESCE(MAX(position), 0) + 1
-		FROM course_lessons WHERE course_id = $1
+		FROM lessons.course_lessons WHERE course_id = $1
 	`, params.CourseID).Scan(&position); err != nil {
 		return domain.Lesson{}, mapDatabaseError("определить позицию импортируемого урока", err)
 	}
 
 	var lessonID, versionID int64
-	if err := tx.QueryRow(ctx, "INSERT INTO lessons DEFAULT VALUES RETURNING id").Scan(&lessonID); err != nil {
+	if err := tx.QueryRow(ctx, "INSERT INTO lessons.lessons DEFAULT VALUES RETURNING id").Scan(&lessonID); err != nil {
 		return domain.Lesson{}, mapDatabaseError("создать импортируемый урок", err)
 	}
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO lesson_versions (lesson_id, version_number, title, description, status, created_by_staff_id)
+		INSERT INTO lessons.lesson_versions (lesson_id, version_number, title, description, status, created_by_staff_id)
 		VALUES ($1, 1, $2, $3, 'draft', $4)
 		RETURNING id
 	`, lessonID, params.Title, cleanOptional(params.Description), params.CreatedByStaffID).Scan(&versionID); err != nil {
 		return domain.Lesson{}, mapDatabaseError("создать черновую версию импортируемого урока", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO course_lessons (course_id, lesson_id, position)
+		INSERT INTO lessons.course_lessons (course_id, lesson_id, position)
 		VALUES ($1, $2, $3)
 	`, params.CourseID, lessonID, position); err != nil {
 		return domain.Lesson{}, mapDatabaseError("добавить импортируемый урок в курс", err)
@@ -180,7 +180,7 @@ func (r *CatalogRepository) ImportDraftLesson(ctx context.Context, params domain
 	for _, questionParams := range questions {
 		var questionID int64
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO lesson_questions (
+			INSERT INTO lessons.lesson_questions (
 				lesson_version_id, question_number, prompt, expected_answer,
 				answer_type, expected_explanation, note
 			)
@@ -195,7 +195,7 @@ func (r *CatalogRepository) ImportDraftLesson(ctx context.Context, params domain
 
 		for optionIndex, option := range questionParams.Options {
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO question_options (question_id, option_key, option_text, sort_order, is_correct)
+				INSERT INTO lessons.question_options (question_id, option_key, option_text, sort_order, is_correct)
 				VALUES ($1, $2, $3, $4, $5)
 			`, questionID, option.Key, option.Text, optionIndex+1, option.IsCorrect); err != nil {
 				return domain.Lesson{}, mapDatabaseError("сохранить вариант импортируемого вопроса", err)
@@ -205,7 +205,7 @@ func (r *CatalogRepository) ImportDraftLesson(ctx context.Context, params domain
 		for passageIndex, passage := range questionParams.BiblePassages {
 			var passageID int64
 			if err := tx.QueryRow(ctx, `
-				INSERT INTO bible_passages (
+				INSERT INTO lessons.bible_passages (
 					book_name, chapter, start_verse, end_verse, translation_name, passage_text, source_note
 				)
 				VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -216,7 +216,7 @@ func (r *CatalogRepository) ImportDraftLesson(ctx context.Context, params domain
 				return domain.Lesson{}, mapDatabaseError("сохранить библейский отрывок импортируемого вопроса", err)
 			}
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO question_bible_passages (question_id, passage_id, sort_order)
+				INSERT INTO lessons.question_bible_passages (question_id, passage_id, sort_order)
 				VALUES ($1, $2, $3)
 			`, questionID, passageID, passageIndex+1); err != nil {
 				return domain.Lesson{}, mapDatabaseError("связать импортируемый вопрос с библейским отрывком", err)
@@ -225,7 +225,7 @@ func (r *CatalogRepository) ImportDraftLesson(ctx context.Context, params domain
 	}
 
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+		INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 		VALUES ($1, 'lesson.docx.import', 'lesson', $2,
 		        jsonb_build_object('course_id', $3::bigint, 'lesson_version_id', $4::bigint,
 		                           'question_count', $5::integer, 'status', 'draft'))
@@ -272,7 +272,7 @@ func (r *CatalogRepository) UpdateDraftLessonVersion(ctx context.Context, versio
 	var status string
 	if err := tx.QueryRow(ctx, `
 		SELECT lesson_id, version_number, status
-		FROM lesson_versions
+		FROM lessons.lesson_versions
 		WHERE id = $1
 		FOR UPDATE
 	`, versionID).Scan(&lessonID, &versionNumber, &status); err != nil {
@@ -286,19 +286,19 @@ func (r *CatalogRepository) UpdateDraftLessonVersion(ctx context.Context, versio
 	}
 
 	if _, err := tx.Exec(ctx, `
-		UPDATE lesson_versions
+		UPDATE lessons.lesson_versions
 		SET title = $1, description = $2
 		WHERE id = $3 AND status = 'draft'
 	`, title, descriptionValue, versionID); err != nil {
 		return mapDatabaseError("обновить название и описание черновой версии урока", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE lessons SET updated_at = now() WHERE id = $1
+		UPDATE lessons.lessons SET updated_at = now() WHERE id = $1
 	`, lessonID); err != nil {
 		return mapDatabaseError("обновить время изменения урока", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+		INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 		VALUES ($1, 'lesson_version.draft.update', 'lesson_version', $2,
 		        jsonb_build_object('version_number', $3::integer, 'status', 'draft'))
 	`, updatedByStaffID, versionID, versionNumber); err != nil {
@@ -322,7 +322,7 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var lockedLessonID int64
-	if err := tx.QueryRow(ctx, "SELECT id FROM lessons WHERE id = $1 FOR UPDATE", lessonID).Scan(&lockedLessonID); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT id FROM lessons.lessons WHERE id = $1 FOR UPDATE", lessonID).Scan(&lockedLessonID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Lesson{}, ErrNotFound
 		}
@@ -331,7 +331,7 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 
 	var existingDraft bool
 	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM lesson_versions WHERE lesson_id = $1 AND status = 'draft')
+		SELECT EXISTS (SELECT 1 FROM lessons.lesson_versions WHERE lesson_id = $1 AND status = 'draft')
 	`, lessonID).Scan(&existingDraft); err != nil {
 		return domain.Lesson{}, mapDatabaseError("проверить существование черновой версии", err)
 	}
@@ -344,7 +344,7 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 	var baseDescription pgtype.Text
 	if err := tx.QueryRow(ctx, `
 		SELECT id, title, description
-		FROM lesson_versions
+		FROM lessons.lesson_versions
 		WHERE lesson_id = $1 AND status IN ('published', 'archived')
 		ORDER BY version_number DESC
 		LIMIT 1
@@ -358,7 +358,7 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 	var nextVersionNumber int
 	if err := tx.QueryRow(ctx, `
 		SELECT COALESCE(MAX(version_number), 0) + 1
-		FROM lesson_versions WHERE lesson_id = $1
+		FROM lessons.lesson_versions WHERE lesson_id = $1
 	`, lessonID).Scan(&nextVersionNumber); err != nil {
 		return domain.Lesson{}, mapDatabaseError("определить номер новой версии", err)
 	}
@@ -369,7 +369,7 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 		description = baseDescription.String
 	}
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO lesson_versions (lesson_id, version_number, title, description, status, created_by_staff_id)
+		INSERT INTO lessons.lesson_versions (lesson_id, version_number, title, description, status, created_by_staff_id)
 		VALUES ($1, $2, $3, $4, 'draft', NULLIF($5, 0))
 		RETURNING id
 	`, lessonID, nextVersionNumber, baseTitle, description, createdByStaffID).Scan(&newVersionID); err != nil {
@@ -387,7 +387,7 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT id, question_number, prompt, expected_answer, answer_type, expected_explanation
-		FROM lesson_questions
+		FROM lessons.lesson_questions
 		WHERE lesson_version_id = $1
 		ORDER BY question_number
 	`, baseVersionID)
@@ -417,7 +417,7 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 			explanation = item.expectedExplain.String
 		}
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO lesson_questions (
+			INSERT INTO lessons.lesson_questions (
 				lesson_version_id, question_number, prompt, expected_answer, answer_type, expected_explanation
 			)
 			VALUES ($1, $2, $3, $4, $5, $6)
@@ -431,27 +431,27 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 		}{
 			{
 				name: "варианты ответа",
-				sql: `INSERT INTO question_options (question_id, option_key, option_text, sort_order, is_correct)
+				sql: `INSERT INTO lessons.question_options (question_id, option_key, option_text, sort_order, is_correct)
 				      SELECT $1, option_key, option_text, sort_order, is_correct
-				      FROM question_options WHERE question_id = $2`,
+				      FROM lessons.question_options WHERE question_id = $2`,
 			},
 			{
 				name: "критерии оценки",
-				sql: `INSERT INTO question_criteria (question_id, criterion_key, description, weight, is_required, sort_order)
+				sql: `INSERT INTO lessons.question_criteria (question_id, criterion_key, description, weight, is_required, sort_order)
 				      SELECT $1, criterion_key, description, weight, is_required, sort_order
-				      FROM question_criteria WHERE question_id = $2`,
+				      FROM lessons.question_criteria WHERE question_id = $2`,
 			},
 			{
 				name: "распространённые ошибки",
-				sql: `INSERT INTO question_common_mistakes (question_id, mistake_text, explanation, sort_order)
+				sql: `INSERT INTO lessons.question_common_mistakes (question_id, mistake_text, explanation, sort_order)
 				      SELECT $1, mistake_text, explanation, sort_order
-				      FROM question_common_mistakes WHERE question_id = $2`,
+				      FROM lessons.question_common_mistakes WHERE question_id = $2`,
 			},
 			{
 				name: "библейские отрывки",
-				sql: `INSERT INTO question_bible_passages (question_id, passage_id, sort_order)
+				sql: `INSERT INTO lessons.question_bible_passages (question_id, passage_id, sort_order)
 				      SELECT $1, passage_id, sort_order
-				      FROM question_bible_passages WHERE question_id = $2`,
+				      FROM lessons.question_bible_passages WHERE question_id = $2`,
 			},
 		}
 		for _, statement := range copyStatements {
@@ -465,8 +465,8 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 	var publishedCourseTitle pgtype.Text
 	err = tx.QueryRow(ctx, `
 		SELECT cl.course_id, c.title, cl.position
-		FROM course_lessons cl
-		JOIN courses c ON c.id = cl.course_id
+		FROM lessons.course_lessons cl
+		JOIN lessons.courses c ON c.id = cl.course_id
 		WHERE cl.lesson_id = $1
 		ORDER BY c.id
 		LIMIT 1
@@ -491,7 +491,7 @@ func (r *CatalogRepository) CreateDraftRevision(ctx context.Context, lessonID, c
 	}
 	if createdByStaffID > 0 {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+			INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 			VALUES ($1, 'lesson.draft_revision.create', 'lesson_version', $2,
 			        jsonb_build_object('lesson_id', $3::bigint, 'base_version_id', $4::bigint,
 			                           'version_number', $5::integer, 'status', 'draft'))
