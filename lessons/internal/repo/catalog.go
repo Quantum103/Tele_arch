@@ -11,11 +11,19 @@ import (
 )
 
 type CatalogRepository struct {
-	pool *pgxpool.Pool
+	pool       *pgxpool.Pool
+	systemPool *pgxpool.Pool
 }
 
 func NewCatalogRepository(pool *pgxpool.Pool) *CatalogRepository {
-	return &CatalogRepository{pool: pool}
+	return NewCatalogRepositoryWithPools(pool, pool)
+}
+
+// NewCatalogRepositoryWithPools routes public catalog reads through the
+// RLS-enabled runtime identity and staff authoring reads through the explicit
+// administrative/system identity.
+func NewCatalogRepositoryWithPools(runtimePool, systemPool *pgxpool.Pool) *CatalogRepository {
+	return &CatalogRepository{pool: runtimePool, systemPool: systemPool}
 }
 
 func (r *CatalogRepository) ListPublishedCourseCategories(ctx context.Context) ([]domain.CourseCategory, error) {
@@ -91,7 +99,7 @@ func (r *CatalogRepository) ListCoursesForStaff(ctx context.Context) ([]domain.C
 		JOIN lessons.course_categories cc ON cc.id = c.category_id
 		ORDER BY c.updated_at DESC, c.id DESC
 	`
-	rows, err := r.pool.Query(ctx, query)
+	rows, err := r.systemPool.Query(ctx, query)
 	if err != nil {
 		return nil, mapDatabaseError("получить все курсы для сотрудника", err)
 	}
@@ -116,7 +124,7 @@ func (r *CatalogRepository) ListLessonsForStaffByCourseID(ctx context.Context, c
 		return nil, ErrInvalidInput
 	}
 	var exists bool
-	if err := r.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM lessons.courses WHERE id = $1)", courseID).Scan(&exists); err != nil {
+	if err := r.systemPool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM lessons.courses WHERE id = $1)", courseID).Scan(&exists); err != nil {
 		return nil, mapDatabaseError("проверить курс для списка уроков сотрудника", err)
 	}
 	if !exists {
@@ -136,7 +144,7 @@ func (r *CatalogRepository) ListLessonsForStaffByCourseID(ctx context.Context, c
 		") lv ON TRUE\n" +
 		"WHERE c.id = $1\n" +
 		"ORDER BY cl.position, l.id"
-	rows, err := r.pool.Query(ctx, query, courseID)
+	rows, err := r.systemPool.Query(ctx, query, courseID)
 	if err != nil {
 		return nil, mapDatabaseError("получить уроки курса для сотрудника", err)
 	}
