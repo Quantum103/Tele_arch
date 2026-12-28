@@ -11,7 +11,7 @@ func (r *CatalogRepository) PublishLessonVersion(ctx context.Context, versionID,
 	if versionID <= 0 || publishedByStaffID < 0 {
 		return ErrInvalidInput
 	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return mapDatabaseError("начать публикацию версии урока", err)
 	}
@@ -157,7 +157,7 @@ func (r *CatalogRepository) PublishCourse(ctx context.Context, courseID, publish
 	if courseID <= 0 || publishedByStaffID < 0 {
 		return ErrInvalidInput
 	}
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.systemPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return mapDatabaseError("начать публикацию курса", err)
 	}
