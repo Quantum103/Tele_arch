@@ -138,7 +138,7 @@ func (w *TelegraphPublishingWorker) process(ctx context.Context, job domain.Tele
 
 	// A prior worker may have created and persisted this link but lost its
 	// acknowledgement. Reusing the hash makes that recovery idempotent.
-	existing, err := w.store.GetTelegraphLink(
+	_, err := w.store.GetTelegraphLink(
 		ctx, job.TranslationCode, job.BookID, job.ChapterNumber, chapter.ContentSHA256,
 	)
 	if err == nil {
