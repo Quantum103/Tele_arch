@@ -54,8 +54,8 @@ func (r *AnswerRepository) GetNavigationAnswerState(
 			latest.processing_status,
 			COALESCE((
 				SELECT array_agg(sao.option_id ORDER BY qo.sort_order)
-				FROM student_answer_options sao
-				JOIN question_options qo ON qo.id = sao.option_id AND qo.question_id = sao.question_id
+				FROM lessons.student_answer_options sao
+				JOIN lessons.question_options qo ON qo.id = sao.option_id AND qo.question_id = sao.question_id
 				WHERE sao.answer_id = sa.id
 			), ARRAY[]::BIGINT[]) AS selected_option_ids,
 			latest.id,
@@ -76,27 +76,27 @@ func (r *AnswerRepository) GetNavigationAnswerState(
 			review.reviewed_at,
 			COALESCE((
 				SELECT array_agg(ao.option_id ORDER BY qo.sort_order)
-				FROM answer_attempt_options ao
-				JOIN question_options qo ON qo.id = ao.option_id AND qo.question_id = ao.question_id
+				FROM lessons.answer_attempt_options ao
+				JOIN lessons.question_options qo ON qo.id = ao.option_id AND qo.question_id = ao.question_id
 				WHERE ao.attempt_id = latest.id
 			), ARRAY[]::BIGINT[]) AS attempt_option_ids
-		FROM lesson_enrollments le
-		JOIN lesson_questions q
+		FROM lessons.lesson_enrollments le
+		JOIN lessons.lesson_questions q
 		  ON q.id = $3 AND q.lesson_version_id = le.lesson_version_id
-		LEFT JOIN student_answers sa
+		LEFT JOIN lessons.student_answers sa
 		  ON sa.enrollment_id = le.id
 		 AND sa.lesson_version_id = le.lesson_version_id
 		 AND sa.question_id = q.id
 		LEFT JOIN LATERAL (
 			SELECT aa.*
-			FROM answer_attempts aa
+			FROM lessons.answer_attempts aa
 			WHERE aa.enrollment_id = le.id
 			  AND aa.lesson_version_id = le.lesson_version_id
 			  AND aa.question_id = q.id
 			ORDER BY aa.created_at DESC, aa.id DESC
 			LIMIT 1
 		) latest ON TRUE
-		LEFT JOIN answer_attempt_reviews review ON review.answer_attempt_id = latest.id
+		LEFT JOIN lessons.answer_attempt_reviews review ON review.answer_attempt_id = latest.id
 		WHERE le.student_id = $1 AND le.id = $2
 	`, studentID, enrollmentID, questionID).Scan(
 		&answerID, &answerText, &answerUpdated, &answerStatus, &selectedIDs,
