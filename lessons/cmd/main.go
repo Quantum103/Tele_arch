@@ -80,7 +80,7 @@ func run()error{
  if strings.TrimSpace(cfg.TelegraphAccessToken)!="" {
   telegraphClient,clientErr:=service.NewTelegraphAPIClient(cfg.TelegraphAccessToken,cfg.TelegraphAuthorName,&http.Client{Timeout:20*time.Second})
   if clientErr!=nil { workerCancel(); return fmt.Errorf("configure Telegraph publisher: %w",clientErr) }
-  telegraphWorker,workerErr:=service.NewTelegraphPublishingWorker(bibleRepo,telegraphClient,logger)
+  telegraphWorker,workerErr:=service.NewTelegraphPublishingWorker(bibleRepo,bibleService,telegraphClient,logger)
   if workerErr!=nil { workerCancel(); return fmt.Errorf("configure Telegraph worker: %w",workerErr) }
   for workerIndex:=0;workerIndex<2;workerIndex++ {
    workerWG.Add(1)
