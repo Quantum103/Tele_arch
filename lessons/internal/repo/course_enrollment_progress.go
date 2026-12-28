@@ -123,7 +123,7 @@ func (r *CourseEnrollmentRepository) GetLessonForRun(
 	err := r.pool.QueryRow(ctx, `
 		SELECT c.id, c.title, cel.position, l.id, lv.id, lv.version_number,
 		       lv.title, lv.description, lv.published_at,
-		       (SELECT count(*)::INTEGER FROM lessons.lesson_questions q WHERE q.lesson_version_id = lv.id)
+		       (SELECT count(q.id)::INTEGER FROM lessons.lesson_questions q WHERE q.lesson_version_id = lv.id)
 		FROM lessons.course_enrollments ce
 		JOIN lessons.courses c ON c.id = ce.course_id
 		JOIN lessons.course_enrollment_lessons cel ON cel.course_enrollment_id = ce.id
@@ -165,12 +165,11 @@ func (r *CourseEnrollmentRepository) ListLessons(
 	rows, err := r.pool.Query(ctx, `
 		SELECT cel.lesson_id, cel.lesson_version_id, cel.position, lv.title,
 		       le.id, COALESCE(le.status, 'not_started'),
-		       (SELECT count(*)::INTEGER FROM lessons.lesson_questions q
+		       (SELECT count(q.id)::INTEGER FROM lessons.lesson_questions q
 		        WHERE q.lesson_version_id = cel.lesson_version_id),
 		       (SELECT count(*)::INTEGER FROM lessons.student_answers sa
 		        WHERE sa.enrollment_id = le.id AND sa.lesson_version_id = cel.lesson_version_id),
-		       (SELECT count(*)::INTEGER
-		        FROM lessons.lesson_questions q
+		       (SELECT count(q.id)::INTEGER FROM lessons.lesson_questions q
 		        JOIN LATERAL (
 		            SELECT aa.id, aa.processing_status
 		            FROM lessons.answer_attempts aa
@@ -200,8 +199,7 @@ func (r *CourseEnrollmentRepository) ListLessons(
 		              AND le.status = 'completed'
 		              AND review.decision = 'needs_revision'
 		        ) THEN 1 ELSE 0 END),
-		       (SELECT count(*)::INTEGER
-		        FROM lessons.lesson_questions q
+		       (SELECT count(q.id)::INTEGER FROM lessons.lesson_questions q
 		        JOIN LATERAL (
 		            SELECT aa.id
 		            FROM lessons.answer_attempts aa
