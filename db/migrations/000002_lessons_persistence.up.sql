@@ -527,6 +527,13 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, lessons
 AS $function$
 BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'draft' OR NEW.published_at IS NOT NULL THEN
+            RAISE EXCEPTION 'lesson versions must be created as drafts and published through the validated transition'
+                USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
     IF TG_OP = 'DELETE' THEN
         IF OLD.status IN ('published', 'archived') THEN
             RAISE EXCEPTION 'published lesson versions cannot be deleted'
@@ -580,7 +587,7 @@ BEGIN
 END
 $function$;
 CREATE TRIGGER lessons_lesson_versions_immutable
-    BEFORE UPDATE OR DELETE ON lessons.lesson_versions
+    BEFORE INSERT OR UPDATE OR DELETE ON lessons.lesson_versions
     FOR EACH ROW EXECUTE FUNCTION lessons.protect_published_lesson_version();
 
 CREATE FUNCTION lessons.require_draft_question_parent()
@@ -684,6 +691,13 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, lessons
 AS $function$
 BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'draft' OR NEW.published_at IS NOT NULL THEN
+            RAISE EXCEPTION 'courses must be created as drafts and published through the validated transition'
+                USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
     IF NEW.status = 'published' AND OLD.status <> 'published' THEN
         -- Freeze all candidate version rows while validating the complete course.
         -- Lesson publication/archival must wait until this transaction commits.
@@ -725,7 +739,7 @@ BEGIN
 END
 $function$;
 CREATE TRIGGER lessons_courses_validate_publication
-    BEFORE UPDATE OF status ON lessons.courses
+    BEFORE INSERT OR UPDATE OF status ON lessons.courses
     FOR EACH ROW EXECUTE FUNCTION lessons.validate_course_publication();
 
 CREATE FUNCTION lessons.validate_course_lesson_link()
