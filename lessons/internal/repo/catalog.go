@@ -21,8 +21,8 @@ func NewCatalogRepository(pool *pgxpool.Pool) *CatalogRepository {
 func (r *CatalogRepository) ListPublishedCourseCategories(ctx context.Context) ([]domain.CourseCategory, error) {
 	const query = `
 		SELECT cc.id, cc.title, cc.sort_order, count(c.id)::INTEGER
-		FROM course_categories cc
-		JOIN courses c ON c.category_id = cc.id AND c.status = 'published'
+		FROM lessons.course_categories cc
+		JOIN lessons.courses c ON c.category_id = cc.id AND c.status = 'published'
 		GROUP BY cc.id, cc.title, cc.sort_order
 		ORDER BY cc.sort_order, cc.title, cc.id
 	`
@@ -51,13 +51,13 @@ func (r *CatalogRepository) ListPublishedCourses(ctx context.Context) ([]domain.
 		       c.created_at, c.updated_at,
 		       (
 		           SELECT count(*)
-		           FROM course_lessons cl
-		           JOIN lesson_versions lv ON lv.lesson_id = cl.lesson_id AND lv.status = 'published'
+		           FROM lessons.course_lessons cl
+		           JOIN lessons.lesson_versions lv ON lv.lesson_id = cl.lesson_id AND lv.status = 'published'
 		           WHERE cl.course_id = c.id
 		       ) AS lesson_count,
 	       c.category_id, cc.title
-		FROM courses c
-		JOIN course_categories cc ON cc.id = c.category_id
+		FROM lessons.courses c
+		JOIN lessons.course_categories cc ON cc.id = c.category_id
 		WHERE c.status = 'published'
 		ORDER BY c.title, c.id
 	`
@@ -85,10 +85,10 @@ func (r *CatalogRepository) ListCoursesForStaff(ctx context.Context) ([]domain.C
 	const query = `
 		SELECT c.id, c.slug, c.title, c.description, c.status, c.published_at,
 		       c.created_at, c.updated_at,
-		       (SELECT count(*)::INTEGER FROM course_lessons cl WHERE cl.course_id = c.id) AS lesson_count,
+		       (SELECT count(*)::INTEGER FROM lessons.course_lessons cl WHERE cl.course_id = c.id) AS lesson_count,
 	       c.category_id, cc.title
-		FROM courses c
-		JOIN course_categories cc ON cc.id = c.category_id
+		FROM lessons.courses c
+		JOIN lessons.course_categories cc ON cc.id = c.category_id
 		ORDER BY c.updated_at DESC, c.id DESC
 	`
 	rows, err := r.pool.Query(ctx, query)
@@ -116,7 +116,7 @@ func (r *CatalogRepository) ListLessonsForStaffByCourseID(ctx context.Context, c
 		return nil, ErrInvalidInput
 	}
 	var exists bool
-	if err := r.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM courses WHERE id = $1)", courseID).Scan(&exists); err != nil {
+	if err := r.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM lessons.courses WHERE id = $1)", courseID).Scan(&exists); err != nil {
 		return nil, mapDatabaseError("проверить курс для списка уроков сотрудника", err)
 	}
 	if !exists {
@@ -125,13 +125,13 @@ func (r *CatalogRepository) ListLessonsForStaffByCourseID(ctx context.Context, c
 
 	const query = "SELECT c.id, c.title, cl.position, l.id, lv.id, lv.version_number, lv.status, " +
 		"lv.title, lv.description, lv.published_at, " +
-		"(SELECT count(*)::INTEGER FROM lesson_questions q WHERE q.lesson_version_id = lv.id) AS question_count\n" +
-		"FROM courses c\n" +
-		"JOIN course_lessons cl ON cl.course_id = c.id\n" +
-		"JOIN lessons l ON l.id = cl.lesson_id\n" +
+		"(SELECT count(*)::INTEGER FROM lessons.lesson_questions q WHERE q.lesson_version_id = lv.id) AS question_count\n" +
+		"FROM lessons.courses c\n" +
+		"JOIN lessons.course_lessons cl ON cl.course_id = c.id\n" +
+		"JOIN lessons.lessons l ON l.id = cl.lesson_id\n" +
 		"JOIN LATERAL (\n" +
 		"    SELECT id, version_number, status, title, description, published_at\n" +
-		"    FROM lesson_versions WHERE lesson_id = l.id\n" +
+		"    FROM lessons.lesson_versions WHERE lesson_id = l.id\n" +
 		"    ORDER BY version_number DESC, id DESC LIMIT 1\n" +
 		") lv ON TRUE\n" +
 		"WHERE c.id = $1\n" +
@@ -179,13 +179,13 @@ func (r *CatalogRepository) GetPublishedCourseByID(ctx context.Context, courseID
 		       c.created_at, c.updated_at,
 		       (
 		           SELECT count(*)
-		           FROM course_lessons cl
-		           JOIN lesson_versions lv ON lv.lesson_id = cl.lesson_id AND lv.status = 'published'
+		           FROM lessons.course_lessons cl
+		           JOIN lessons.lesson_versions lv ON lv.lesson_id = cl.lesson_id AND lv.status = 'published'
 		           WHERE cl.course_id = c.id
 		       ) AS lesson_count,
 	       c.category_id, cc.title
-		FROM courses c
-		JOIN course_categories cc ON cc.id = c.category_id
+		FROM lessons.courses c
+		JOIN lessons.course_categories cc ON cc.id = c.category_id
 		WHERE c.id = $1 AND c.status = 'published'
 	`, courseID))
 	if err != nil {
@@ -209,13 +209,13 @@ func (r *CatalogRepository) ListPublishedLessonsByCourseID(ctx context.Context, 
 		       lv.title, lv.description, lv.published_at,
 		       (
 		           SELECT count(*)
-		           FROM lesson_questions q
+		           FROM lessons.lesson_questions q
 		           WHERE q.lesson_version_id = lv.id
 		       ) AS question_count
-		FROM courses c
-		JOIN course_lessons cl ON cl.course_id = c.id
-		JOIN lessons l ON l.id = cl.lesson_id
-		JOIN lesson_versions lv ON lv.lesson_id = l.id AND lv.status = 'published'
+		FROM lessons.courses c
+		JOIN lessons.course_lessons cl ON cl.course_id = c.id
+		JOIN lessons.lessons l ON l.id = cl.lesson_id
+		JOIN lessons.lesson_versions lv ON lv.lesson_id = l.id AND lv.status = 'published'
 		WHERE c.id = $1 AND c.status = 'published'
 		ORDER BY cl.position, l.id
 	`
@@ -248,13 +248,13 @@ func (r *CatalogRepository) GetPublishedLessonInCourse(ctx context.Context, cour
 		       lv.title, lv.description, lv.published_at,
 		       (
 		           SELECT count(*)
-		           FROM lesson_questions q
+		           FROM lessons.lesson_questions q
 		           WHERE q.lesson_version_id = lv.id
 		       ) AS question_count
-		FROM courses c
-		JOIN course_lessons cl ON cl.course_id = c.id
-		JOIN lessons l ON l.id = cl.lesson_id
-		JOIN lesson_versions lv ON lv.lesson_id = l.id AND lv.status = 'published'
+		FROM lessons.courses c
+		JOIN lessons.course_lessons cl ON cl.course_id = c.id
+		JOIN lessons.lessons l ON l.id = cl.lesson_id
+		JOIN lessons.lesson_versions lv ON lv.lesson_id = l.id AND lv.status = 'published'
 		WHERE c.id = $1 AND c.status = 'published' AND l.id = $2
 	`, courseID, lessonID))
 	if err != nil {
@@ -275,13 +275,13 @@ func (r *CatalogRepository) GetPublishedLessonByID(ctx context.Context, lessonID
 		       lv.title, lv.description, lv.published_at,
 		       (
 		           SELECT count(*)
-		           FROM lesson_questions q
+		           FROM lessons.lesson_questions q
 		           WHERE q.lesson_version_id = lv.id
 		       ) AS question_count
-		FROM courses c
-		JOIN course_lessons cl ON cl.course_id = c.id
-		JOIN lessons l ON l.id = cl.lesson_id
-		JOIN lesson_versions lv ON lv.lesson_id = l.id AND lv.status = 'published'
+		FROM lessons.courses c
+		JOIN lessons.course_lessons cl ON cl.course_id = c.id
+		JOIN lessons.lessons l ON l.id = cl.lesson_id
+		JOIN lessons.lesson_versions lv ON lv.lesson_id = l.id AND lv.status = 'published'
 		WHERE l.id = $1 AND c.status = 'published'
 		ORDER BY c.id, cl.position
 		LIMIT 1
