@@ -31,9 +31,9 @@ func (r *CatalogRepository) CreateDraftCourse(ctx context.Context, params domain
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if params.CategoryID <= 0 {
-		err = tx.QueryRow(ctx, "SELECT id FROM course_categories WHERE is_default = TRUE").Scan(&params.CategoryID)
+		err = tx.QueryRow(ctx, "SELECT id FROM lessons.course_categories WHERE is_default = TRUE").Scan(&params.CategoryID)
 	} else {
-		err = tx.QueryRow(ctx, "SELECT id FROM course_categories WHERE id = $1", params.CategoryID).Scan(&params.CategoryID)
+		err = tx.QueryRow(ctx, "SELECT id FROM lessons.course_categories WHERE id = $1", params.CategoryID).Scan(&params.CategoryID)
 	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -54,12 +54,12 @@ func (r *CatalogRepository) CreateDraftCourse(ctx context.Context, params domain
 			slug = fmt.Sprintf("%s-%d", baseSlug, suffix)
 		}
 		course, err = scanCourse(tx.QueryRow(ctx, `
-			INSERT INTO courses (category_id, slug, title, description, status, created_by_staff_id)
+			INSERT INTO lessons.courses (category_id, slug, title, description, status, created_by_staff_id)
 			VALUES ($1, $2, $3, $4, 'draft', NULLIF($5, 0))
 			ON CONFLICT (slug) DO NOTHING
 			RETURNING id, slug, title, description, status, published_at,
 			          created_at, updated_at, 0::INTEGER, category_id,
-			          (SELECT title FROM course_categories WHERE id = category_id)
+			          (SELECT title FROM lessons.course_categories WHERE id = category_id)
 		`, params.CategoryID, slug, params.Title, description, params.CreatedByStaffID))
 		if err == nil {
 			created = true
@@ -75,7 +75,7 @@ func (r *CatalogRepository) CreateDraftCourse(ctx context.Context, params domain
 
 	if params.CreatedByStaffID > 0 {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+			INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 			VALUES ($1, 'course.draft.create', 'course', $2,
 			        jsonb_build_object('slug', $3::text, 'status', 'draft', 'category_id', $4::bigint))
 		`, params.CreatedByStaffID, course.ID, course.Slug, params.CategoryID); err != nil {
@@ -140,8 +140,8 @@ func validCourseSlug(slug string) bool {
 func (r *CatalogRepository) ListCourseCategoriesForStaff(ctx context.Context) ([]domain.CourseCategory, error) {
 	const query = `
 		SELECT cc.id, cc.title, cc.sort_order, count(c.id)::INTEGER
-		FROM course_categories cc
-		LEFT JOIN courses c ON c.category_id = cc.id
+		FROM lessons.course_categories cc
+		LEFT JOIN lessons.courses c ON c.category_id = cc.id
 		GROUP BY cc.id, cc.title, cc.sort_order
 		ORDER BY cc.sort_order, cc.title, cc.id
 	`
@@ -176,15 +176,15 @@ func (r *CatalogRepository) CreateCourseCategory(ctx context.Context, title stri
 	defer func() { _ = tx.Rollback(ctx) }()
 	var category domain.CourseCategory
 	err = tx.QueryRow(ctx, `
-		INSERT INTO course_categories (title, sort_order)
-		VALUES ($1, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM course_categories))
+		INSERT INTO lessons.course_categories (title, sort_order)
+		VALUES ($1, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM lessons.course_categories))
 		RETURNING id, title, sort_order, 0::INTEGER
 	`, title).Scan(&category.ID, &category.Title, &category.SortOrder, &category.CourseCount)
 	if err != nil {
 		return domain.CourseCategory{}, mapDatabaseError("создать категорию курсов", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO audit_events (actor_staff_id, action, entity_type, entity_id, details)
+		INSERT INTO lessons.audit_outbox (actor_staff_id, action, entity_type, entity_id, details)
 		VALUES ($1, 'course_category.create', 'course_category', $2,
 		        jsonb_build_object('title', $3::text))
 	`, createdByStaffID, category.ID, category.Title); err != nil {
