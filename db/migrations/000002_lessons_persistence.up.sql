@@ -566,25 +566,54 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, lessons
 AS $function$
 DECLARE
-    question_id_value bigint;
-    version_id_value bigint;
-    version_status text;
+    old_version_id bigint;
+    new_version_id bigint;
+    old_version_status text;
+    new_version_status text;
+    old_question_id bigint;
+    new_question_id bigint;
 BEGIN
     IF TG_TABLE_NAME = 'lesson_questions' THEN
-        version_id_value := CASE WHEN TG_OP = 'DELETE' THEN OLD.lesson_version_id ELSE NEW.lesson_version_id END;
+        IF TG_OP IN ('UPDATE', 'DELETE') THEN
+            old_version_id := OLD.lesson_version_id;
+        END IF;
+        IF TG_OP IN ('INSERT', 'UPDATE') THEN
+            new_version_id := NEW.lesson_version_id;
+        END IF;
     ELSE
-        question_id_value := CASE WHEN TG_OP = 'DELETE' THEN OLD.question_id ELSE NEW.question_id END;
-        SELECT lesson_version_id INTO version_id_value
-          FROM lessons.lesson_questions
-         WHERE id = question_id_value;
+        IF TG_OP IN ('UPDATE', 'DELETE') THEN
+            old_question_id := OLD.question_id;
+        END IF;
+        IF TG_OP IN ('INSERT', 'UPDATE') THEN
+            new_question_id := NEW.question_id;
+        END IF;
+        IF old_question_id IS NOT NULL THEN
+            SELECT lesson_version_id INTO old_version_id
+              FROM lessons.lesson_questions WHERE id = old_question_id;
+        END IF;
+        IF new_question_id IS NOT NULL THEN
+            SELECT lesson_version_id INTO new_version_id
+              FROM lessons.lesson_questions WHERE id = new_question_id;
+        END IF;
     END IF;
 
-    SELECT status INTO version_status
-      FROM lessons.lesson_versions
-     WHERE id = version_id_value;
-    IF version_status IS DISTINCT FROM 'draft' THEN
-        RAISE EXCEPTION 'published lesson version content is immutable' USING ERRCODE = '55000';
+    IF old_version_id IS NOT NULL THEN
+        SELECT status INTO old_version_status
+          FROM lessons.lesson_versions WHERE id = old_version_id;
+        IF old_version_status IS DISTINCT FROM 'draft' THEN
+            RAISE EXCEPTION 'published lesson version content is immutable'
+                USING ERRCODE = '55000';
+        END IF;
     END IF;
+    IF new_version_id IS NOT NULL THEN
+        SELECT status INTO new_version_status
+          FROM lessons.lesson_versions WHERE id = new_version_id;
+        IF new_version_status IS DISTINCT FROM 'draft' THEN
+            RAISE EXCEPTION 'published lesson version content is immutable'
+                USING ERRCODE = '55000';
+        END IF;
+    END IF;
+
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
 END
@@ -687,15 +716,22 @@ BEGIN
       FROM lessons.courses
      WHERE id = CASE WHEN TG_OP = 'DELETE' THEN OLD.course_id ELSE NEW.course_id END
      FOR UPDATE;
-    IF TG_OP = 'DELETE' THEN
-        IF course_status = 'published' THEN
-            RAISE EXCEPTION 'published course lesson membership cannot be removed' USING ERRCODE = '55000';
+
+    IF course_status = 'published' THEN
+        IF TG_OP = 'DELETE' THEN
+            RAISE EXCEPTION 'published course lesson membership cannot be removed'
+                USING ERRCODE = '55000';
         END IF;
-        RETURN OLD;
+        IF TG_OP = 'UPDATE' THEN
+            RAISE EXCEPTION 'published course lesson membership/order is append-only'
+                USING ERRCODE = '55000';
+        END IF;
     END IF;
-    -- Published courses may receive a new lesson while its first version is
-    -- still a draft. It becomes visible through the published catalog only
-    -- after a lesson version is published; enrollment snapshots remain pinned.
+
+    -- Append is permitted for a published course: the lesson becomes
+    -- student-visible after its first version is published. Existing enrollment
+    -- snapshots remain pinned to their original lesson/version set.
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
 END
 $function$;
@@ -940,8 +976,8 @@ CREATE POLICY lessons_student_answer_options_student_scope ON lessons.student_an
         SELECT 1
           FROM lessons.student_answers answer
           JOIN lessons.lesson_enrollments enrollment ON enrollment.id = answer.enrollment_id
-         WHERE answer.id = answer_id
-           AND answer.question_id = question_id
+         WHERE answer.id = lessons.student_answer_options.answer_id
+           AND answer.question_id = lessons.student_answer_options.question_id
            AND enrollment.student_id = lessons.current_student_id()
     ));
 
@@ -976,8 +1012,8 @@ CREATE POLICY lessons_answer_attempt_options_student_scope ON lessons.answer_att
         SELECT 1
           FROM lessons.answer_attempts attempt
           JOIN lessons.lesson_enrollments enrollment ON enrollment.id = attempt.enrollment_id
-         WHERE attempt.id = attempt_id
-           AND attempt.question_id = question_id
+         WHERE attempt.id = lessons.answer_attempt_options.attempt_id
+           AND attempt.question_id = lessons.answer_attempt_options.question_id
            AND enrollment.student_id = lessons.current_student_id()
     ));
 
