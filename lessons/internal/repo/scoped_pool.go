@@ -15,8 +15,7 @@ import (
 // studentRLSIdentity is attached only by repository methods after they receive
 // an authenticated student identity from the application/service layer.
 type studentRLSIdentity struct {
-	studentID  int64
-	telegramID int64
+	studentID int64
 }
 
 type studentRLSContextKey struct{}
@@ -41,13 +40,6 @@ func withStudentRLS(ctx context.Context, studentID int64) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, studentRLSContextKey{}, studentRLSIdentity{studentID: studentID})
-}
-
-func withTelegramRLS(ctx context.Context, telegramID int64) context.Context {
-	if telegramID <= 0 {
-		return ctx
-	}
-	return context.WithValue(ctx, studentRLSContextKey{}, studentRLSIdentity{telegramID: telegramID})
 }
 
 // scopedPool is deny-by-default: student operations use lessons_runtime with a
