@@ -35,16 +35,16 @@ func (r *CuratorLearningRepository) ListLessonAnswers(
 		       review.decision, review.feedback, review.reviewed_at, latest.created_at,
 		       NULL::bigint, NULL::text,
 		       COALESCE(history.attempts, '[]'::jsonb)
-		FROM course_enrollments ce
-		JOIN course_enrollment_lessons cel
+		FROM lessons.course_enrollments ce
+		JOIN lessons.course_enrollment_lessons cel
 		  ON cel.course_enrollment_id = ce.id AND cel.lesson_id = $3
-		JOIN lesson_questions q ON q.lesson_version_id = cel.lesson_version_id
+		JOIN lessons.lesson_questions q ON q.lesson_version_id = cel.lesson_version_id
 		LEFT JOIN LATERAL (
 		    SELECT array_agg(option.option_text ORDER BY option.sort_order) AS correct_options
-		    FROM question_options option
+		    FROM lessons.question_options option
 		    WHERE option.question_id = q.id AND option.is_correct
 		) correct ON TRUE
-		LEFT JOIN lesson_enrollments le
+		LEFT JOIN lessons.lesson_enrollments le
 		  ON le.course_enrollment_id = ce.id
 		 AND le.lesson_id = cel.lesson_id
 		 AND le.lesson_version_id = cel.lesson_version_id
@@ -52,18 +52,18 @@ func (r *CuratorLearningRepository) ListLessonAnswers(
 		    SELECT aa.id, aa.submitted_answer_text, aa.processing_status, aa.created_at,
 		           COALESCE((
 		               SELECT array_agg(option.option_id ORDER BY question_option.sort_order)
-		               FROM answer_attempt_options option
-		               JOIN question_options question_option
+		               FROM lessons.answer_attempt_options option
+		               JOIN lessons.question_options question_option
 		                 ON question_option.id = option.option_id
 		                AND question_option.question_id = option.question_id
 		               WHERE option.attempt_id = aa.id
 		           ), ARRAY[]::BIGINT[]) AS options
-		    FROM answer_attempts aa
+		    FROM lessons.answer_attempts aa
 		    WHERE aa.enrollment_id = le.id AND aa.question_id = q.id
 		    ORDER BY aa.created_at DESC, aa.id DESC
 		    LIMIT 1
 		) latest ON TRUE
-		LEFT JOIN answer_attempt_reviews review ON review.answer_attempt_id = latest.id
+		LEFT JOIN lessons.answer_attempt_reviews review ON review.answer_attempt_id = latest.id
 		LEFT JOIN LATERAL (
 		    SELECT COALESCE(
 		        jsonb_agg(
@@ -96,8 +96,8 @@ func (r *CuratorLearningRepository) ListLessonAnswers(
 		        SELECT aa.id, aa.answer_id, aa.submitted_answer_text,
 		               COALESCE((
 		                   SELECT array_agg(option.option_id ORDER BY question_option.sort_order)
-		                   FROM answer_attempt_options option
-		                   JOIN question_options question_option
+		                   FROM lessons.answer_attempt_options option
+		                   JOIN lessons.question_options question_option
 		                     ON question_option.id = option.option_id
 		                    AND question_option.question_id = option.question_id
 		                   WHERE option.attempt_id = aa.id
@@ -108,8 +108,8 @@ func (r *CuratorLearningRepository) ListLessonAnswers(
 		               review.decision AS review_decision, review.feedback AS review_feedback,
 		               review.reviewed_at, review.curator_staff_id AS reviewer_staff_id,
 		               NULL::text AS reviewer_display_name
-		        FROM answer_attempts aa
-		        LEFT JOIN answer_attempt_reviews review ON review.answer_attempt_id = aa.id
+		        FROM lessons.answer_attempts aa
+		        LEFT JOIN lessons.answer_attempt_reviews review ON review.answer_attempt_id = aa.id
 		        WHERE aa.enrollment_id = le.id AND aa.question_id = q.id
 		    ) history_attempt
 		) history ON TRUE
