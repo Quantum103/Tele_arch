@@ -46,7 +46,7 @@ func NewTelegraphPublishingWorker(
 	publisher telegraphChapterPublisher,
 	logger *slog.Logger,
 ) (*TelegraphPublishingWorker, error) {
-	if store == nil || publisher == nil {
+	if store == nil || loader == nil || publisher == nil {
 		return nil, fmt.Errorf("Telegraph worker dependencies are required")
 	}
 	if logger == nil {
