@@ -69,7 +69,7 @@ func run()error{
   CourseLearning:curatorLearningService,Dashboard:dashboardService,
   Cabinet:cabinetService,Learning:learningService,Bible:bibleService,
   PublicOrigin:cfg.PublicOrigin,InternalServiceTokens:cfg.InternalServiceTokens,
-  Logger:logger,Database:runtimePool,Notifications:notificationClient,
+  Logger:logger,Database:database.NewReadinessChecker(runtimePool),Notifications:notificationClient,
  })
  if err!=nil{return fmt.Errorf("build Lessons HTTP API: %w",err)}
  logger.Info("Lessons Service listening","address",cfg.HTTPAddr)
