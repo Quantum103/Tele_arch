@@ -662,6 +662,15 @@ SET search_path = pg_catalog, lessons
 AS $function$
 BEGIN
     IF NEW.status = 'published' AND OLD.status <> 'published' THEN
+        -- Freeze all candidate version rows while validating the complete course.
+        -- Lesson publication/archival must wait until this transaction commits.
+        PERFORM version.id
+          FROM lessons.course_lessons link
+          JOIN lessons.lesson_versions version ON version.lesson_id = link.lesson_id
+         WHERE link.course_id = NEW.id
+         ORDER BY version.id
+         FOR SHARE OF version;
+
         IF NOT EXISTS (
             SELECT 1 FROM lessons.course_lessons link WHERE link.course_id = NEW.id
         ) OR EXISTS (
