@@ -152,7 +152,7 @@ CREATE TABLE lessons.bible_passages (
     start_verse integer NOT NULL CHECK (start_verse > 0),
     end_verse integer NOT NULL CHECK (end_verse >= start_verse),
     translation_name text,
-    passage_text text NOT NULL DEFAULT '',
+    passage_text text DEFAULT '',
     source_note text,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     CONSTRAINT lessons_bible_passages_book_nonempty CHECK (btrim(book_name) <> '')
@@ -519,6 +519,7 @@ BEGIN
         OR NEW.description IS DISTINCT FROM OLD.description
         OR NEW.created_by_staff_id IS DISTINCT FROM OLD.created_by_staff_id
         OR NEW.created_at IS DISTINCT FROM OLD.created_at
+        OR NEW.published_at IS DISTINCT FROM OLD.published_at
     ) THEN
         RAISE EXCEPTION 'published lesson versions are immutable; create a new draft revision'
             USING ERRCODE = '55000';
@@ -540,9 +541,15 @@ BEGIN
               FROM lessons.lesson_questions q
              WHERE q.lesson_version_id = OLD.id
                AND q.answer_type IN ('single_choice', 'multiple_choice')
-               AND (SELECT count(*) FROM lessons.question_options o WHERE o.question_id = q.id) < 2
+               AND (
+                   (SELECT count(*) FROM lessons.question_options o WHERE o.question_id = q.id) < 2
+                   OR (q.answer_type = 'single_choice'
+                       AND (SELECT count(*) FROM lessons.question_options o WHERE o.question_id = q.id AND o.is_correct) <> 1)
+                   OR (q.answer_type = 'multiple_choice'
+                       AND (SELECT count(*) FROM lessons.question_options o WHERE o.question_id = q.id AND o.is_correct) < 1)
+               )
         ) THEN
-            RAISE EXCEPTION 'choice questions require at least two options' USING ERRCODE = '23514';
+            RAISE EXCEPTION 'choice questions require valid options and correct answers' USING ERRCODE = '23514';
         END IF;
         NEW.published_at := COALESCE(NEW.published_at, clock_timestamp());
     END IF;
@@ -635,15 +642,28 @@ AS $function$
 BEGIN
     IF NEW.status = 'published' AND OLD.status <> 'published' THEN
         IF NOT EXISTS (
+            SELECT 1 FROM lessons.course_lessons link WHERE link.course_id = NEW.id
+        ) OR EXISTS (
             SELECT 1
               FROM lessons.course_lessons link
-              JOIN lessons.lesson_versions version
-                ON version.lesson_id = link.lesson_id AND version.status = 'published'
-              JOIN lessons.lesson_questions question
-                ON question.lesson_version_id = version.id
+              LEFT JOIN LATERAL (
+                  SELECT version.id
+                    FROM lessons.lesson_versions version
+                   WHERE version.lesson_id = link.lesson_id
+                     AND version.status = 'published'
+                   ORDER BY version.version_number DESC, version.id DESC
+                   LIMIT 1
+              ) published ON TRUE
              WHERE link.course_id = NEW.id
+               AND (
+                   published.id IS NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM lessons.lesson_questions question
+                        WHERE question.lesson_version_id = published.id
+                   )
+               )
         ) THEN
-            RAISE EXCEPTION 'cannot publish a course without a published lesson containing questions'
+            RAISE EXCEPTION 'every course lesson must have a published version with questions'
                 USING ERRCODE = '23514';
         END IF;
         NEW.published_at := COALESCE(NEW.published_at, clock_timestamp());
