@@ -360,6 +360,10 @@ func TestLessonsPublishedSnapshotsAndCourseInvariants(t *testing.T) {
 	`, "C3-C integration "+suffix, sortOrder).Scan(&categoryID); err != nil {
 		t.Fatalf("insert disposable category: %v", err)
 	}
+	expectSavepointFailure(t, ctx, tx, "course_insert_cannot_bypass_publication", `
+		INSERT INTO lessons.courses(category_id, slug, title, status, published_at)
+		VALUES ($1, $2, 'Direct published insert must fail', 'published', now())
+	`, categoryID, "c3c-invalid-published-"+suffix)
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO lessons.courses(category_id, slug, title, status)
 		VALUES ($1, $2, $3, 'draft')
@@ -372,6 +376,10 @@ func TestLessonsPublishedSnapshotsAndCourseInvariants(t *testing.T) {
 	`).Scan(&lessonID); err != nil {
 		t.Fatalf("insert lesson identity: %v", err)
 	}
+	expectSavepointFailure(t, ctx, tx, "lesson_version_insert_cannot_bypass_publication", `
+		INSERT INTO lessons.lesson_versions(lesson_id, version_number, title, status, published_at)
+		VALUES ($1, 99, 'Direct published insert must fail', 'published', now())
+	`, lessonID)
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO lessons.lesson_versions(lesson_id, version_number, title, status)
 		VALUES ($1, 1, 'Version one', 'draft')
