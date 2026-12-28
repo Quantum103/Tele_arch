@@ -3,7 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
-	"github.com/Quantum103/Tele_arch/shared/pkg/rlscontext"
+	"github.com/Quantum103/Tele_arch/lessons/internal/rlscontext"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
