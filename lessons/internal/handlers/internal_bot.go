@@ -103,8 +103,9 @@ func(h *handlers)botNavigate(w http.ResponseWriter,r *http.Request){
 }
 func(h *handlers)botComplete(w http.ResponseWriter,r *http.Request){
  id,ok:=parsePositiveID(w,r.PathValue("enrollmentID"));if !ok{return};var in botStudentRequest;if err:=decodeJSONBodyWithLimit(w,r,&in,16<<10);err!=nil{writeInvalidAdminRequest(w,err);return}
- s,err:=h.botStudent(r,in.TelegramID);if err!=nil{writeMiniAppDomainError(w,err);return};e,err:=h.mini.deps.Learning.CompleteLesson(ctx,s.ID,id);if err!=nil{writeMiniAppDomainError(w,err);return};writeJSON(w,http.StatusOK,miniAppCompleteResponse{Enrollment:e})
+ s,err:=h.botStudent(r,in.TelegramID);if err!=nil{writeMiniAppDomainError(w,err);return}
  ctx:=botStudentContext(r.Context(),s)
+ e,err:=h.mini.deps.Learning.CompleteLesson(ctx,s.ID,id);if err!=nil{writeMiniAppDomainError(w,err);return};writeJSON(w,http.StatusOK,miniAppCompleteResponse{Enrollment:e})
 }
 
 func(h *handlers)botBibleChapter(w http.ResponseWriter,r *http.Request){
