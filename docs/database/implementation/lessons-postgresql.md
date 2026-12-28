@@ -155,7 +155,7 @@ cd db/migrate
 TELE_ARCH_MIGRATION_TEST_DATABASE_URL='postgres://postgres:...@localhost:5432/tele_arch?sslmode=disable' go test -count=1 -v ./...
 ```
 
-**Execution status for this branch:** no local Go or real-PostgreSQL result is claimed. This execution environment has Go 1.23.2 while project modules require Go 1.27.0; Docker and `psql` are unavailable, and outbound GitHub cloning is blocked. GitHub Actions migration integration is being checked separately. Do not treat skipped tests as passed.
+**Execution status for this branch:** no Go or real-PostgreSQL pass is claimed. This environment has Go 1.23.2 while project modules require Go 1.27.0; Docker and `psql` are unavailable. The Go-modules workflow was extended to run for `implementation/**` pushes and PRs targeting `integration/postgresql-foundation`. A compile-time test defect found during review (undeclared local count variable in the invalid-HMAC test) was corrected. However, the latest Go-module and PostgreSQL 18 Actions jobs terminate before executing any workflow step: GitHub reports empty `steps`, `runner_id=0`, and no runner name; job logs are unavailable. This indicates the jobs never acquired a runner, so it is not evidence that the source tests passed or failed. Re-run these checks when GitHub Actions can provision a runner, then run the opt-in PostgreSQL RLS suite with provisioned test secrets. Do not treat skipped or unstarted tests as passed.
 
 ## 12. Outstanding integration requirements
 
