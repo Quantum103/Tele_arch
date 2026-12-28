@@ -3,9 +3,6 @@ package handlers
 import (
 "errors"
  "net/http"
- "context"
- "github.com/Quantum103/Tele_arch/lessons/internal/clients"
- "github.com/Quantum103/Tele_arch/lessons/internal/rlscontext"
   "github.com/Quantum103/Tele_arch/lessons/internal/service"
  "strconv"
  "strings"
@@ -39,32 +36,27 @@ func(h *handlers)botStudent(r *http.Request,telegramID int64)(domain.Student,err
  if telegramID<=0{return domain.Student{},domain.ErrInvalidInput}
  s,err:=h.users.GetByTelegramID(r.Context(),telegramID);if err!=nil{return domain.Student{},err}
  if s.ID<=0||s.AccountStatus!="active"{return domain.Student{},domain.ErrInvalidState}
- if strings.TrimSpace(s.RLSContextToken)=="" { return domain.Student{}, clients.ErrDependencyUnavailable }
  return s,nil
-}
-
-func botStudentContext(ctx context.Context, student domain.Student) context.Context {
-	return rlscontext.WithToken(ctx, student.RLSContextToken)
 }
 func(h *handlers)botStartCourse(w http.ResponseWriter,r *http.Request){
  courseID,ok:=parsePositiveID(w,r.PathValue("courseID"));if !ok{return}
  var input botStudentRequest;if err:=decodeJSONBodyWithLimit(w,r,&input,16<<10);err!=nil{writeInvalidAdminRequest(w,err);return}
  s,err:=h.botStudent(r,input.TelegramID);if err!=nil{writeMiniAppDomainError(w,err);return}
- ctx:=botStudentContext(r.Context(),s)
+ ctx:=r.Context()
  if input.Mode!="ai"&&input.Mode!="curator"{writeJSON(w,http.StatusBadRequest,apiErrorResponse{Error:"invalid_learning_mode"});return}
  p,err:=h.mini.deps.Learning.StartCourse(ctx,s.ID,courseID,input.Mode);if err!=nil{writeMiniAppDomainError(w,err);return};writeJSON(w,http.StatusOK,p)
 }
 func(h *handlers)botCourseLessons(w http.ResponseWriter,r *http.Request){
  runID,ok:=parsePositiveID(w,r.PathValue("runID"));if !ok{return}
  telegramID,_:=strconv.ParseInt(r.URL.Query().Get("telegram_id"),10,64);s,err:=h.botStudent(r,telegramID);if err!=nil{writeMiniAppDomainError(w,err);return}
- ctx:=botStudentContext(r.Context(),s)
+ ctx:=r.Context()
  items,err:=h.mini.deps.Learning.CourseLessons(ctx,s.ID,runID);if err!=nil{writeMiniAppDomainError(w,err);return};if items==nil{items=[]domain.CourseEnrollmentLesson{}}
  writeJSON(w,http.StatusOK,map[string]any{"lessons":items})
 }
 func(h *handlers)botStartLesson(w http.ResponseWriter,r *http.Request){
  runID,ok:=parsePositiveID(w,r.PathValue("runID"));if !ok{return};lessonID,ok:=parsePositiveID(w,r.PathValue("lessonID"));if !ok{return}
  telegramID,_:=strconv.ParseInt(r.URL.Query().Get("telegram_id"),10,64);s,err:=h.botStudent(r,telegramID);if err!=nil{writeMiniAppDomainError(w,err);return}
- ctx:=botStudentContext(r.Context(),s)
+ ctx:=r.Context()
  active,err:=h.mini.deps.Learning.ActiveCourse(ctx,s.ID);if err!=nil{writeMiniAppDomainError(w,err);return}
  if active.Enrollment.ID!=runID||active.Enrollment.Status!="in_progress"{writeMiniAppDomainError(w,domain.ErrInvalidState);return}
  p,err:=h.mini.deps.Learning.StartLessonForCourse(ctx,s.ID,runID,active.Enrollment.CourseID,lessonID);if err!=nil{writeMiniAppDomainError(w,err);return}
@@ -74,19 +66,19 @@ func(h *handlers)botStartLesson(w http.ResponseWriter,r *http.Request){
 }
 func(h *handlers)botProgress(w http.ResponseWriter,r *http.Request){
  id,ok:=parsePositiveID(w,r.PathValue("enrollmentID"));if !ok{return};telegramID,_:=strconv.ParseInt(r.URL.Query().Get("telegram_id"),10,64);s,err:=h.botStudent(r,telegramID);if err!=nil{writeMiniAppDomainError(w,err);return}
- ctx:=botStudentContext(r.Context(),s)
+ ctx:=r.Context()
  p,err:=h.mini.deps.Learning.GetProgress(ctx,s.ID,id);if err!=nil{writeMiniAppDomainError(w,err);return};writeJSON(w,http.StatusOK,p)
 }
 func(h *handlers)botQuestions(w http.ResponseWriter,r *http.Request){
  id,ok:=parsePositiveID(w,r.PathValue("enrollmentID"));if !ok{return};telegramID,_:=strconv.ParseInt(r.URL.Query().Get("telegram_id"),10,64);s,err:=h.botStudent(r,telegramID);if err!=nil{writeMiniAppDomainError(w,err);return}
- ctx:=botStudentContext(r.Context(),s)
+ ctx:=r.Context()
  state,err:=h.mini.deps.Learning.ListLessonQuestions(ctx,s.ID,id);if err!=nil{writeMiniAppDomainError(w,err);return}
  out:=miniAppLessonQuestionsResponse{Progress:state.Progress,LessonDescription:state.LessonDescription,Questions:[]miniAppQuestion{},AtEnd:len(state.Questions)==0};for _,q:=range state.Questions{out.Questions=append(out.Questions,miniAppQuestionFromState(q))};writeJSON(w,http.StatusOK,out)
 }
 func(h *handlers)botSubmitAnswer(w http.ResponseWriter,r *http.Request){
  id,ok:=parsePositiveID(w,r.PathValue("enrollmentID"));if !ok{return};var in botAnswerRequest;if err:=decodeJSONBodyWithLimit(w,r,&in,16<<10);err!=nil{writeInvalidAdminRequest(w,err);return}
  s,err:=h.botStudent(r,in.TelegramID);if err!=nil{writeMiniAppDomainError(w,err);return}
- ctx:=botStudentContext(r.Context(),s)
+ ctx:=r.Context()
  if in.QuestionID<=0||strings.TrimSpace(in.IdempotencyKey)==""{writeJSON(w,http.StatusBadRequest,apiErrorResponse{Error:"invalid_answer"});return}
  _,err=h.mini.deps.Learning.SubmitAnswer(ctx,domain.AnswerSubmission{StudentID:s.ID,EnrollmentID:id,QuestionID:in.QuestionID,AnswerText:in.AnswerText,SelectedOptionIDs:in.SelectedOptionIDs,IdempotencyKey:in.IdempotencyKey})
  if err!=nil{writeMiniAppDomainError(w,err);return};state,err:=h.mini.deps.Learning.OpenQuestion(ctx,s.ID,id,in.QuestionID);if err!=nil{writeMiniAppDomainError(w,err);return};writeJSON(w,http.StatusOK,miniAppStateResponse(state,false))
@@ -94,7 +86,7 @@ func(h *handlers)botSubmitAnswer(w http.ResponseWriter,r *http.Request){
 func(h *handlers)botNavigate(w http.ResponseWriter,r *http.Request){
  id,ok:=parsePositiveID(w,r.PathValue("enrollmentID"));if !ok{return};var in botNavigateRequest;if err:=decodeJSONBodyWithLimit(w,r,&in,16<<10);err!=nil{writeInvalidAdminRequest(w,err);return}
  s,err:=h.botStudent(r,in.TelegramID);if err!=nil{writeMiniAppDomainError(w,err);return}
- ctx:=botStudentContext(r.Context(),s)
+ ctx:=r.Context()
  var state service.NavigationState
  switch in.Direction{case "next":state,err=h.mini.deps.Learning.NextQuestion(ctx,s.ID,id);case "previous":state,err=h.mini.deps.Learning.PreviousQuestion(ctx,s.ID,id);default:writeJSON(w,http.StatusBadRequest,apiErrorResponse{Error:"invalid_direction"});return}
  if errors.Is(err,domain.ErrNoNextQuestion){p,e:=h.mini.deps.Learning.GetProgress(ctx,s.ID,id);if e!=nil{writeMiniAppDomainError(w,e);return};writeJSON(w,http.StatusOK,miniAppQuestionResponse{Progress:p,AtEnd:true});return}
@@ -104,7 +96,7 @@ func(h *handlers)botNavigate(w http.ResponseWriter,r *http.Request){
 func(h *handlers)botComplete(w http.ResponseWriter,r *http.Request){
  id,ok:=parsePositiveID(w,r.PathValue("enrollmentID"));if !ok{return};var in botStudentRequest;if err:=decodeJSONBodyWithLimit(w,r,&in,16<<10);err!=nil{writeInvalidAdminRequest(w,err);return}
  s,err:=h.botStudent(r,in.TelegramID);if err!=nil{writeMiniAppDomainError(w,err);return}
- ctx:=botStudentContext(r.Context(),s)
+ ctx:=r.Context()
  e,err:=h.mini.deps.Learning.CompleteLesson(ctx,s.ID,id);if err!=nil{writeMiniAppDomainError(w,err);return};writeJSON(w,http.StatusOK,miniAppCompleteResponse{Enrollment:e})
 }
 
