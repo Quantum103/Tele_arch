@@ -86,12 +86,30 @@ func TestPostgreSQLUserServiceStaffAuthorizationCommandContract(t *testing.T) {
 		t.Fatalf("idempotent grant replay: snapshot=%#v err=%v", replayed, err)
 	}
 
+	noOpGrantKey := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	noOpGrant, err := repository.GrantStaffRoleWithMetadata(
+		ctx, adminID, targetID, "curator", noOpGrantKey,
+		"request-grant-noop", "correlation-grant-noop", 2,
+	)
+	if err != nil || noOpGrant.AuthorizationRevision != 2 || noOpGrant.CommandResultingRevision != 2 {
+		t.Fatalf("no-op grant must preserve expected revision: snapshot=%#v err=%v", noOpGrant, err)
+	}
+
 	revokeKey := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 	revoked, err := repository.RevokeStaffRoleWithMetadata(
 		ctx, adminID, targetID, "curator", revokeKey, "request-revoke", "correlation-revoke", 2,
 	)
 	if err != nil || revoked.AuthorizationRevision != 3 || containsString(revoked.Roles, "curator") {
 		t.Fatalf("revoke curator through User Service contract: snapshot=%#v err=%v", revoked, err)
+	}
+
+	noOpRevokeKey := "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	noOpRevoke, err := repository.RevokeStaffRoleWithMetadata(
+		ctx, adminID, targetID, "curator", noOpRevokeKey,
+		"request-revoke-noop", "correlation-revoke-noop", 3,
+	)
+	if err != nil || noOpRevoke.AuthorizationRevision != 3 || noOpRevoke.CommandResultingRevision != 3 {
+		t.Fatalf("no-op revoke must preserve expected revision: snapshot=%#v err=%v", noOpRevoke, err)
 	}
 
 	// Replaying the original grant after a later revoke must return the original
