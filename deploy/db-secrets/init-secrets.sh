@@ -54,12 +54,6 @@ ensure_hex_secret() {
     if [ -e "$file" ] || [ -L "$file" ]; then
         [ -f "$file" ] && [ ! -L "$file" ] || fail "invalid existing Platform secret file"
 
-        # The initializer runs as UID 0/GID 65532 with CAP_CHOWN and
-        # CAP_DAC_OVERRIDE. Existing Platform keys are intentionally readable
-        # only by UID 65532 (mode 0400); normalize ownership before validation,
-        # then restore the service UID and restrictive mode below.
-        chown 0:65532 "$file" || fail "cannot access existing Platform secret file"
-
         value=$(cat "$file") || fail "cannot read existing Platform secret file"
         case "$value" in ''|*[!0-9a-f]*) fail "existing Platform secret is invalid";; esac
         [ "${#value}" -eq "$hex_length" ] || fail "existing Platform secret has invalid length"
