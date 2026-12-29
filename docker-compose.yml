@@ -30,9 +30,7 @@ services:
     user: "0:65532"
     read_only: true
     cap_drop: [ALL]
-    # The initializer must read existing UID 65532 / mode 0400 secrets
-    # after normalizing ownership inside Docker named volumes.
-    cap_add: [CHOWN, DAC_OVERRIDE]
+    cap_add: [CHOWN]
     security_opt: [no-new-privileges:true]
     tmpfs: [/tmp:size=8m,noexec,nosuid,nodev]
     volumes:
