@@ -57,7 +57,7 @@ func TestPostgreSQLUserServiceStaffAuthorizationCommandContract(t *testing.T) {
 	}
 	if snapshot.StaffID != targetID || snapshot.LoginEmail != targetEmail ||
 		snapshot.AccountStatus != "inactive" || snapshot.AuthorizationRevision != 2 ||
-		!containsString(snapshot.Roles, "curator") {
+		snapshot.CommandResultingRevision != 2 || !containsString(snapshot.Roles, "curator") {
 		t.Fatalf("unexpected Auth-owned target snapshot: %#v", snapshot)
 	}
 
@@ -81,7 +81,8 @@ func TestPostgreSQLUserServiceStaffAuthorizationCommandContract(t *testing.T) {
 	replayed, err := repository.GrantStaffRoleWithMetadata(
 		ctx, adminID, targetID, "curator", key, requestID, correlationID, 1,
 	)
-	if err != nil || replayed.AuthorizationRevision != 2 || !containsString(replayed.Roles, "curator") {
+	if err != nil || replayed.AuthorizationRevision != 2 ||
+		replayed.CommandResultingRevision != 2 || !containsString(replayed.Roles, "curator") {
 		t.Fatalf("idempotent grant replay: snapshot=%#v err=%v", replayed, err)
 	}
 
@@ -91,6 +92,16 @@ func TestPostgreSQLUserServiceStaffAuthorizationCommandContract(t *testing.T) {
 	)
 	if err != nil || revoked.AuthorizationRevision != 3 || containsString(revoked.Roles, "curator") {
 		t.Fatalf("revoke curator through User Service contract: snapshot=%#v err=%v", revoked, err)
+	}
+
+	// Replaying the original grant after a later revoke must return the original
+	// command result revision (2) while exposing the current target snapshot (3).
+	lateReplay, err := repository.GrantStaffRoleWithMetadata(
+		ctx, adminID, targetID, "curator", key, requestID, correlationID, 1,
+	)
+	if err != nil || lateReplay.CommandResultingRevision != 2 ||
+		lateReplay.AuthorizationRevision != 3 || containsString(lateReplay.Roles, "curator") {
+		t.Fatalf("late idempotent grant replay mixed command/current revisions: snapshot=%#v err=%v", lateReplay, err)
 	}
 
 	if _, err := repository.RevokeStaffRoleWithMetadata(
