@@ -1,4 +1,5 @@
 #!/bin/sh
+# POSIX shell script; keep this file LF-only via .gitattributes.
 set -eu
 SECRET_ROOT=/run/tele-arch-db-secrets
 read_secret() {
