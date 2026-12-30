@@ -307,8 +307,6 @@ services:
         condition: service_healthy
       postgres-role-hardening:
         condition: service_completed_successfully
-      postgres-role-hardening:
-        condition: service_completed_successfully
 
   user-service:
     <<: *go-service
@@ -395,6 +393,8 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      postgres-role-hardening:
+        condition: service_completed_successfully
 
   importdocx:
     <<: *go-service
