@@ -83,6 +83,37 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "5"}
 
+  postgres-role-bootstrap:
+    image: postgres:18.7-bookworm
+    restart: "no"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,nodev
+    volumes:
+      - db_auth_secrets:/run/tele-arch-db-secrets/auth:ro
+      - db_user_secrets:/run/tele-arch-db-secrets/user:ro
+      - db_lessons_secrets:/run/tele-arch-db-secrets/lessons:ro
+      - db_migrator_secrets:/run/tele-arch-db-secrets/migrator:ro
+      - db_postgres_secrets:/run/tele-arch-db-secrets/postgres:ro
+      - db_platform_secrets:/run/tele-arch-db-secrets/platform:ro
+      - ./deploy/postgres/init/10-create-roles.sh:/scripts/10-create-roles.sh:ro
+    networks: [database_net]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export PGPASSWORD="$(cat /run/tele-arch-db-secrets/postgres/bootstrap_superuser_password)"
+        export PGHOST=postgres
+        export PGPORT=5432
+        export POSTGRES_USER=tele_arch_bootstrap
+        export POSTGRES_DB=tele_arch
+        exec /bin/sh /scripts/10-create-roles.sh
+
   postgres-role-hardening:
     image: postgres:18.7-bookworm
     restart: "no"
@@ -96,8 +127,8 @@ services:
       - db_postgres_secrets:/run/tele-arch-db-secrets/postgres:ro
     networks: [database_net]
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres-role-bootstrap:
+        condition: service_completed_successfully
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -157,8 +188,8 @@ services:
       - db_auth_context_secrets:/run/tele-arch-db-secrets/auth-context:ro
     networks: [database_net]
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres-role-hardening:
+        condition: service_completed_successfully
     logging:
       driver: json-file
       options: {max-size: "2m", max-file: "2"}
@@ -274,6 +305,10 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      postgres-role-hardening:
+        condition: service_completed_successfully
+      postgres-role-hardening:
+        condition: service_completed_successfully
 
   user-service:
     <<: *go-service
@@ -447,9 +482,33 @@ services:
       user-service:
         condition: service_healthy
 
+  redis-data-init:
+    image: redis:8.12.0-alpine@sha256:ff55e25203f915f2fe9cc1428e6da969fec257dd6e6feb71a34fd0cf3a86b289
+    restart: "no"
+    network_mode: none
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,nodev
+    volumes:
+      - redis_data:/data
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        redis_uid="$(awk -F: '$1 == "redis" { print $3 }' /etc/passwd)"
+        redis_gid="$(awk -F: '$1 == "redis" { print $4 }' /etc/passwd)"
+        test -n "$redis_uid" && test -n "$redis_gid"
+        chown -R "$redis_uid:$redis_gid" /data
+        chmod 0750 /data
+        printf 'Redis data volume prepared for UID:GID %s:%s\\n' "$redis_uid" "$redis_gid"
+
   redis:
     image: redis:8.12.0-alpine@sha256:ff55e25203f915f2fe9cc1428e6da969fec257dd6e6feb71a34fd0cf3a86b289
     restart: unless-stopped
+    user: "999:1000"
     read_only: true
     cap_drop:
       - ALL
@@ -468,6 +527,9 @@ services:
         exec redis-server --appendonly yes --appendfsync everysec --maxmemory 256mb --maxmemory-policy noeviction
     volumes:
       - redis_data:/data
+    depends_on:
+      redis-data-init:
+        condition: service_completed_successfully
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,nodev
     networks:
