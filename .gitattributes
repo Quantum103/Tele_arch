@@ -1,0 +1,2 @@
+# Keep POSIX shell scripts compatible with /bin/sh in Linux containers.
+*.sh text eol=lf
