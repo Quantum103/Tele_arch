@@ -57,7 +57,7 @@ func userServiceInternalRoutes() []servicehttp.InternalServiceRoute {
 	}
 
 	// Notifications Bot: staff Telegram/preferences and outbox worker APIs.
-	add("notifications_bot", http.MethodGet, "/internal/v1/users/staff/telegram/{telegramID}")
+	add("notifications_bot", http.MethodGet, "/internal/v1/users/staff/lookup/by-telegram-id/{telegramID}")
 	add("notifications_bot", http.MethodPost, "/internal/v1/users/staff/telegram/bind")
 	add("notifications_bot", http.MethodGet, "/internal/v1/users/staff/{staffID}/notifications/preferences")
 	add("notifications_bot", http.MethodPut, "/internal/v1/users/staff/{staffID}/notifications/preferences")
