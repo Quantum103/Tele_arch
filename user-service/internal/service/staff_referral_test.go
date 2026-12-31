@@ -77,6 +77,21 @@ func (s *staffReferralTestStore) CreateLessonReferralCode(
 	return result, nil
 }
 
+func (s *staffReferralTestStore) GetLessonReferralTarget(_ context.Context, code string) (domain.StaffLessonReferralLink, error) {
+	if s.lessonLinkErr != nil {
+		return domain.StaffLessonReferralLink{}, s.lessonLinkErr
+	}
+	if s.lessonLink.CourseID <= 0 || s.lessonLink.LessonID <= 0 {
+		return domain.StaffLessonReferralLink{}, domain.ErrNotFound
+	}
+	link := s.lessonLink
+	if link.Code != "" && link.Code != code {
+		return domain.StaffLessonReferralLink{}, domain.ErrNotFound
+	}
+	link.Code = code
+	return link, nil
+}
+
 func (s *staffReferralTestStore) AssignStudentByLessonReferral(
 	_ context.Context, _ int64, code string,
 ) (domain.LessonReferralAssignmentResult, error) {
