@@ -7,7 +7,7 @@ type StudentCabinet struct {
 	RegisteredAt               time.Time `json:"registered_at"`
 	CompletedCourses           int `json:"completed_courses"`
 	CompletedLessons           int `json:"completed_lessons"`
-	UnreadConversationMessages int `json:"unread_conversation_messages"`
+	UnreadConversationMessages int64 `json:"unread_conversation_messages"`
 	Courses                    []StudentCabinetCourse `json:"courses"`
 }
 
