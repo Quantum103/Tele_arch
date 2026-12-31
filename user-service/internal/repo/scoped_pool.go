@@ -114,6 +114,14 @@ func withSystemAccess(ctx context.Context) context.Context {
 // this helper intentionally overrides an existing actor/student scope. Callers
 // MUST first authenticate the actor and validate the authoritative Auth snapshot;
 // the returned context still uses user_runtime and never bypasses PostgreSQL RLS.
+// WithUserServiceRLSContext returns a context for narrowly scoped User-owned
+// internal operations (such as startup backfills) after their caller has
+// established the required authorization. It keeps the signed user_runtime
+// executor and never bypasses PostgreSQL RLS.
+func WithUserServiceRLSContext(ctx context.Context) context.Context {
+	return withUserServiceRLSContext(ctx)
+}
+
 func withUserServiceRLSContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, systemRLSContextKey{}, true)
 }
