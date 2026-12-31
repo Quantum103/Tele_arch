@@ -104,7 +104,7 @@ func withSystemAccess(ctx context.Context) context.Context {
 	// the signed executor; nil makes the student identity assertion fail while
 	// retaining the immutable incoming context chain.
 	if _, ok := ctx.Value(studentRLSContextKey{}).(studentRLSIdentity); ok {
-		ctx = context.WithValue(ctx, studentRLSContextKey{}, nil)
+		ctx = context.WithValue(ctx, studentRLSContextKey{}, struct{}{})
 	}
 	return context.WithValue(ctx, systemRLSContextKey{}, true)
 }
