@@ -46,6 +46,20 @@ type staffAuthorizationCommandRecord struct {
 	resultingRevision int64
 }
 
+func (s *staffManagementStoreStub) ValidateStaffAuthorizationCommandIdentity(
+	_ context.Context, key string, actorID, targetID int64, operation, roleCode string,
+) error {
+	stored, ok := s.authorizationCommands[key]
+	if !ok {
+		return nil
+	}
+	if stored.actorID != actorID || stored.targetID != targetID ||
+		stored.operation != operation || stored.roleCode != roleCode {
+		return models.ErrConflict
+	}
+	return nil
+}
+
 func (s *staffManagementStoreStub) ReserveStaffAuthorizationCommand(
 	_ context.Context, key string, actorID, targetID int64, operation, roleCode string, observedRevision int64,
 ) (int64, error) {
