@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+func parsePositiveID(value string) (int64, bool) {
+	id, err := strconv.ParseInt(value, 10, 64)
+	return id, err == nil && id > 0
+}
+
 type studentDeliveryClaimRequest struct {
 	Channel string `json:"channel"`
 	LeaseSeconds int64 `json:"lease_seconds"`
@@ -55,7 +60,7 @@ func (s *Server) internalStudentDeliveryClaim(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) internalStudentDeliveryAuthorize(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePositiveID(w, r.PathValue("deliveryID"))
+	id, ok := parsePositiveID(r.PathValue("deliveryID"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_delivery_id")
 		return
@@ -78,7 +83,7 @@ func (s *Server) internalStudentDeliveryAuthorize(w http.ResponseWriter, r *http
 }
 
 func (s *Server) internalStudentDeliverySent(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePositiveID(w, r.PathValue("deliveryID"))
+	id, ok := parsePositiveID(r.PathValue("deliveryID"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_delivery_id")
 		return
@@ -100,7 +105,7 @@ func (s *Server) internalStudentDeliverySent(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) internalStudentDeliveryRetry(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePositiveID(w, r.PathValue("deliveryID"))
+	id, ok := parsePositiveID(r.PathValue("deliveryID"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_delivery_id")
 		return
@@ -129,7 +134,7 @@ func (s *Server) internalStudentDeliveryRetry(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) internalStudentDeliveryFailed(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePositiveID(w, r.PathValue("deliveryID"))
+	id, ok := parsePositiveID(r.PathValue("deliveryID"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_delivery_id")
 		return
@@ -152,7 +157,7 @@ func (s *Server) internalStudentDeliveryFailed(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) internalStudentDeliveryDefer(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePositiveID(w, r.PathValue("deliveryID"))
+	id, ok := parsePositiveID(r.PathValue("deliveryID"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_delivery_id")
 		return
@@ -178,7 +183,7 @@ func (s *Server) internalStudentDeliveryDefer(w http.ResponseWriter, r *http.Req
 
 
 func (s *Server) internalStudentDeliveryCancelled(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePositiveID(w, r.PathValue("deliveryID"))
+	id, ok := parsePositiveID(r.PathValue("deliveryID"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_delivery_id")
 		return
