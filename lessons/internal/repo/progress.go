@@ -9,6 +9,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// setNullableInt64 converts pgtype.Int8's SQL NULL into an optional domain ID.
+func setNullableInt64(destination **int64, value pgtype.Int8) {
+	if !value.Valid {
+		*destination = nil
+		return
+	}
+	id := value.Int64
+	*destination = &id
+}
+
 // GetCurrentForStudent находит последнее активное прохождение с сохранённым текущим вопросом.
 func (r *EnrollmentRepository) GetCurrentForStudent(ctx context.Context, studentID int64) (Enrollment, error) {
 	ctx = withStudentRLS(ctx, studentID)
