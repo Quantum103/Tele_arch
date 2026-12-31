@@ -100,6 +100,12 @@ func withSystemAccess(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(actorRLSContextKey{}).(actorRLSIdentity); ok {
 		return ctx
 	}
+	// A service operation must not leave the earlier student scope visible to
+	// the signed executor; nil makes the student identity assertion fail while
+	// retaining the immutable incoming context chain.
+	if _, ok := ctx.Value(studentRLSContextKey{}).(studentRLSIdentity); ok {
+		ctx = context.WithValue(ctx, studentRLSContextKey{}, nil)
+	}
 	return context.WithValue(ctx, systemRLSContextKey{}, true)
 }
 
