@@ -198,3 +198,11 @@ func (s *Server) internalStudentDeliveryCancelled(w http.ResponseWriter, r *http
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+func parsePositiveID(_ http.ResponseWriter, raw string) (int64, bool) {
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value <= 0 {
+		return 0, false
+	}
+	return value, true
+}
