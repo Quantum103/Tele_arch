@@ -17,6 +17,7 @@ func userServiceInternalRoutes() []servicehttp.InternalServiceRoute {
 	// Lessons Service: identity lookups and curator authorization/aggregation.
 	for _, p := range []string{
 		"/internal/v1/users/students/{studentID}",
+		"/internal/v1/users/students/{studentID}/profile",
 		"/internal/v1/users/students/lookup/by-telegram-id/{telegramID}",
 		"/internal/v1/users/students/{studentID}/learning-context",
 	} { add("lessons", http.MethodGet, p) }

@@ -18,6 +18,10 @@ func TestUserServiceInternalRouteScopes(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	tests:=[]struct{name,caller,method,path string;want int}{
+		{name: "Lessons may resolve Telegram student identity", caller: "lessons", method: http.MethodGet, path: "/internal/v1/users/students/lookup/by-telegram-id/123", want: http.StatusNoContent},
+		{name: "Lessons may read student profile metadata", caller: "lessons", method: http.MethodGet, path: "/internal/v1/users/students/7/profile", want: http.StatusNoContent},
+		{name: "student bot may resolve Telegram student identity", caller: "lessons_bot", method: http.MethodGet, path: "/internal/v1/users/students/lookup/by-telegram-id/123", want: http.StatusNoContent},
+		{name: "student bot may read student profile", caller: "lessons_bot", method: http.MethodGet, path: "/internal/v1/users/students/7/profile", want: http.StatusNoContent},
 		{name:"Lessons may validate curator assignment",caller:"lessons",method:http.MethodPost,path:"/internal/v1/users/curators/7/students/11/learning-access/validate",want:http.StatusNoContent},
 		{name:"Lessons cannot read staff notification preferences",caller:"lessons",method:http.MethodGet,path:"/internal/v1/users/staff/7/notifications/preferences",want:http.StatusForbidden},
 		{name:"student bot may register students",caller:"lessons_bot",method:http.MethodPost,path:"/internal/v1/users/students/ensure",want:http.StatusNoContent},
