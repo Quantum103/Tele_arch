@@ -239,7 +239,6 @@ func(s *Server)routes(){
  )
 
  internal:=http.NewServeMux()
- internal.HandleFunc("GET /internal/v1/users/students/telegram/{telegramID}",s.internalStudentByTelegram)
  internal.HandleFunc("GET /internal/v1/users/students/by-telegram-id/{telegramID}",s.internalStudentByTelegram)
  internal.HandleFunc("POST /internal/v1/users/students/ensure",s.internalStudentEnsure)
  internal.HandleFunc("GET /internal/v1/users/students/{studentID}",s.internalStudentByID)
