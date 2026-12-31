@@ -258,7 +258,7 @@ func(s *Server)routes(){
  internal.HandleFunc("POST /internal/v1/users/students/{studentID}/conversations/curator-review",s.internalCuratorReviewFeedback)
  internal.HandleFunc("POST /internal/v1/users/students/referrals/redeem",s.internalReferralRedeem)
  internal.HandleFunc("POST /internal/v1/users/students/referrals/lesson-redeem",s.internalLessonReferralRedeem)
- internal.HandleFunc("GET /internal/v1/users/staff/telegram/{telegramID}",s.internalStaffByTelegram)
+ internal.HandleFunc("GET /internal/v1/users/staff/lookup/by-telegram-id/{telegramID}",s.internalStaffByTelegram)
  internal.HandleFunc("POST /internal/v1/users/staff/telegram/bind",s.internalStaffTelegramBind)
  internal.HandleFunc("GET /internal/v1/users/staff/{staffID}/notifications/preferences",s.internalStaffPreferences)
  internal.HandleFunc("PUT /internal/v1/users/staff/{staffID}/notifications/preferences",s.internalStaffPreferences)
