@@ -555,6 +555,7 @@ func TestStaffRoleCommandReplaysSameTargetRevisionAfterAmbiguousAuthCommit(t *te
 		t.Fatalf("User projection must use the current target revision 4, got %d", store.projectedRevision)
 	}
 
+	auth.snapshots[10] = authclient.StaffAuthorizationSnapshot{StaffID: 10, AuthStatus: "active", AuthorizationRevision: 1}
 	if err := management.AssignStaffRoleWithIdempotencyKey(actorCtx, 5, 10, "curator", key); !errors.Is(err, models.ErrConflict) {
 		t.Fatalf("reusing idempotency key for a different target error = %v, want conflict", err)
 	}
