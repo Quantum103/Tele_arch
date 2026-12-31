@@ -11,6 +11,23 @@ import (
 	"github.com/Quantum103/Tele_arch/user-service/internal/models"
 )
 
+type staffReferralCatalogTestStub struct {
+	target domain.StaffLessonReferralLink
+	err    error
+}
+
+func (s *staffReferralCatalogTestStub) GetPublishedLessonReferralTarget(
+	_ context.Context, courseID, lessonID int64,
+) (domain.StaffLessonReferralLink, error) {
+	if s.err != nil {
+		return domain.StaffLessonReferralLink{}, s.err
+	}
+	result := s.target
+	result.CourseID = courseID
+	result.LessonID = lessonID
+	return result, nil
+}
+
 type staffReferralTestStore struct {
 	codes          map[int64]domain.StaffReferralCode
 	getCalls       int
@@ -75,6 +92,27 @@ func (s *staffReferralTestStore) CreateLessonReferralCode(
 	result.CourseID = courseID
 	result.LessonID = lessonID
 	return result, nil
+}
+
+func (s *staffReferralTestStore) GetLessonReferralTarget(_ context.Context, code string) (domain.StaffLessonReferralLink, error) {
+	if s.lessonLinkErr != nil {
+		return domain.StaffLessonReferralLink{}, s.lessonLinkErr
+	}
+	link := s.lessonLink
+	if link.CourseID <= 0 {
+		link.CourseID = s.lessonAssignment.CourseID
+	}
+	if link.LessonID <= 0 {
+		link.LessonID = s.lessonAssignment.LessonID
+	}
+	if link.CourseID <= 0 || link.LessonID <= 0 {
+		return domain.StaffLessonReferralLink{}, domain.ErrNotFound
+	}
+	if link.Code != "" && link.Code != code {
+		return domain.StaffLessonReferralLink{}, domain.ErrNotFound
+	}
+	link.Code = code
+	return link, nil
 }
 
 func (s *staffReferralTestStore) AssignStudentByLessonReferral(
@@ -248,6 +286,9 @@ func TestAssignStudentByLessonReferralValidatesTokenAndPublishesOnlyNewAssignmen
 	}
 	publisher := &conversationEventPublisherTestStub{}
 	referrals := NewStaffReferralService(store, publisher)
+	referrals.SetLessonReferralCatalog(&staffReferralCatalogTestStub{
+		target: domain.StaffLessonReferralLink{CourseTitle: "Основы Библии", LessonTitle: "Начало изучения"},
+	})
 	if _, err := referrals.AssignStudentByLessonReferral(context.Background(), 11, "l_invalid"); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("invalid lesson referral token error = %v, want ErrInvalidInput", err)
 	}

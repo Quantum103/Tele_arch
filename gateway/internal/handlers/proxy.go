@@ -146,36 +146,41 @@ func newUpstreamTransport() *http.Transport {
 }
 
 func newReverseProxy(target *url.URL, trustedProxyCIDRs ...*net.IPNet) *httputil.ReverseProxy {
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport = newUpstreamTransport()
-	originalDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		publicHost := req.Host
-		remoteIP := remoteIP(req.RemoteAddr)
-		trusted := isTrustedProxy(remoteIP, trustedProxyCIDRs)
-		forwardedProto := "http"
-		if req.TLS != nil {
-			forwardedProto = "https"
-		}
-		forwardedFor := remoteIP.String()
-		if trusted {
-			if proto := strings.ToLower(strings.TrimSpace(req.Header.Get("X-Forwarded-Proto"))); proto == "http" || proto == "https" {
-				forwardedProto = proto
+	proxy := &httputil.ReverseProxy{
+		Transport: newUpstreamTransport(),
+		Rewrite: func(request *httputil.ProxyRequest) {
+			publicHost := request.In.Host
+			clientAddress := remoteIP(request.In.RemoteAddr)
+			trusted := isTrustedProxy(clientAddress, trustedProxyCIDRs)
+			forwardedProto := "http"
+			if request.In.TLS != nil {
+				forwardedProto = "https"
 			}
-			// Nginx overwrites this header with the validated immediate client
-			// address. Accept only one IP literal; never pass a client-supplied
-			// comma-separated forwarding chain through the trust boundary.
-			if clientIP := net.ParseIP(strings.TrimSpace(req.Header.Get("X-Forwarded-For"))); clientIP != nil {
-				forwardedFor = clientIP.String()
+			forwardedFor := clientAddress.String()
+			if trusted {
+				if proto := strings.ToLower(strings.TrimSpace(request.In.Header.Get("X-Forwarded-Proto"))); proto == "http" || proto == "https" {
+					forwardedProto = proto
+				}
+				// Nginx overwrites this header with the validated immediate client
+				// address. Accept only one IP literal; never pass a client-supplied
+				// comma-separated forwarding chain through the trust boundary.
+				if clientIP := net.ParseIP(strings.TrimSpace(request.In.Header.Get("X-Forwarded-For"))); clientIP != nil {
+					forwardedFor = clientIP.String()
+				}
 			}
-		}
-		originalDirector(req)
-		req.Header.Set("X-Forwarded-Host", publicHost)
-		req.Header.Set("X-Forwarded-Proto", forwardedProto)
-		req.Header.Set("X-Forwarded-For", forwardedFor)
-		// Public requests never carry service credentials. Strip client-supplied
-		// values instead of injecting a shared secret into every upstream request.
-		req.Header.Del(servicehttp.InternalServiceTokenHeader)
+
+			request.SetURL(target)
+			// Rewrite mode does not append RemoteAddr to X-Forwarded-For after
+			// this callback. This preserves exactly the single validated client
+			// IP (or the immediate peer IP for an untrusted connection).
+			request.SetXForwarded()
+			request.Out.Header.Set("X-Forwarded-Host", publicHost)
+			request.Out.Header.Set("X-Forwarded-Proto", forwardedProto)
+			request.Out.Header.Set("X-Forwarded-For", forwardedFor)
+			// Public requests never carry service credentials. Strip client-supplied
+			// values instead of injecting a shared secret into every upstream request.
+			request.Out.Header.Del(servicehttp.InternalServiceTokenHeader)
+		},
 	}
 
 	// Flush streaming responses immediately. ReverseProxy also has native

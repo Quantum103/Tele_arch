@@ -101,27 +101,19 @@ func (s *StaffManagementService) requireCurrentStaffAuthorization(ctx context.Co
 	if !ok {
 		return authclient.StaffAuthorizationSnapshot{}, models.ErrInvalidState
 	}
+
+	snapshot, err := reader.GetStaffAuthorizationSnapshot(ctx, staffID)
+	if err != nil {
+		return authclient.StaffAuthorizationSnapshot{}, err
+	}
+	if snapshot.StaffID != staffID || snapshot.AuthStatus != "active" || snapshot.AuthorizationRevision <= 0 {
+		return authclient.StaffAuthorizationSnapshot{}, models.ErrUnauthorized
+	}
 	if repository.HasActorRLSContext(ctx) {
 		actorID, actorRevision, valid := repository.ActorRLSIdentity(ctx)
 		// The method argument is an application-level selector, never an
 		// override for the authenticated principal already bound by middleware.
-		if !valid || actorID != staffID {
-			return authclient.StaffAuthorizationSnapshot{}, models.ErrUnauthorized
-		}
-		snapshot, err := reader.GetStaffAuthorizationSnapshot(ctx, staffID)
-		if err != nil {
-			return authclient.StaffAuthorizationSnapshot{}, err
-		}
-		if snapshot.StaffID != staffID || snapshot.AuthStatus != "active" ||
-			snapshot.AuthorizationRevision <= 0 || actorRevision != snapshot.AuthorizationRevision {
-			return authclient.StaffAuthorizationSnapshot{}, models.ErrUnauthorized
-		}
-	} else {
-		snapshot, err := reader.GetStaffAuthorizationSnapshot(ctx, staffID)
-		if err != nil {
-			return authclient.StaffAuthorizationSnapshot{}, err
-		}
-		if snapshot.StaffID != staffID || snapshot.AuthStatus != "active" || snapshot.AuthorizationRevision <= 0 {
+		if !valid || actorID != staffID || actorRevision != snapshot.AuthorizationRevision {
 			return authclient.StaffAuthorizationSnapshot{}, models.ErrUnauthorized
 		}
 	}
@@ -177,14 +169,80 @@ func (s *StaffManagementService) SetStudentLabel(ctx context.Context, actorID, s
 	return s.store.SetStudentLabel(ctx, actorID, studentID, label)
 }
 
+// requireTargetStaffAuthorization validates a different staff member after the
+// authenticated actor has already been authorized for the requested operation.
+// It deliberately does not compare the target with the actor bound to ctx.
+// The target's Auth snapshot is mirrored into User's signed service-scoped
+// projection so the subsequent transaction can recheck the current role.
+func (s *StaffManagementService) requireTargetStaffAuthorization(
+	ctx context.Context,
+	staffID int64,
+	roles ...string,
+) (authclient.StaffAuthorizationSnapshot, error) {
+	if s == nil || s.auth == nil || s.store == nil || staffID <= 0 {
+		return authclient.StaffAuthorizationSnapshot{}, models.ErrServiceUnavailable
+	}
+	reader, ok := s.auth.(staffAuthorizationReader)
+	if !ok {
+		return authclient.StaffAuthorizationSnapshot{}, models.ErrServiceUnavailable
+	}
+	snapshot, err := reader.GetStaffAuthorizationSnapshot(ctx, staffID)
+	if err != nil {
+		return authclient.StaffAuthorizationSnapshot{}, err
+	}
+	if snapshot.StaffID != staffID || snapshot.AuthStatus != "active" ||
+		snapshot.AuthorizationRevision <= 0 {
+		return authclient.StaffAuthorizationSnapshot{}, models.ErrUnauthorized
+	}
+	if len(roles) > 0 {
+		allowed := false
+		for _, required := range roles {
+			for _, actual := range snapshot.RoleCodes {
+				if required == actual {
+					allowed = true
+					break
+				}
+			}
+			if allowed {
+				break
+			}
+		}
+		if !allowed {
+			return authclient.StaffAuthorizationSnapshot{}, models.ErrUnauthorized
+		}
+	}
+
+	profileWriter, ok := s.store.(staffBusinessProfileProjectionWriter)
+	if !ok {
+		return authclient.StaffAuthorizationSnapshot{}, models.ErrInvalidState
+	}
+	projection, ok := s.store.(staffAuthorizationProjectionWriter)
+	if !ok {
+		return authclient.StaffAuthorizationSnapshot{}, models.ErrInvalidState
+	}
+	displayName := fmt.Sprintf("Staff %d", snapshot.StaffID)
+	if err := profileWriter.EnsureStaffBusinessProfileProjection(ctx, snapshot.StaffID, displayName); err != nil {
+		return authclient.StaffAuthorizationSnapshot{}, err
+	}
+	if err := projection.SyncStaffAuthorizationProjectionWithPermissions(
+		ctx, snapshot.StaffID, snapshot.AuthStatus, snapshot.RoleCodes,
+		snapshot.Permissions, snapshot.AuthorizationRevision, snapshot.LoginEmail,
+	); err != nil {
+		return authclient.StaffAuthorizationSnapshot{}, err
+	}
+	return snapshot, nil
+}
+
 func (s *StaffManagementService) AssignCurator(ctx context.Context, actorID, studentID, curatorID int64) error {
 	if s == nil || s.store == nil || actorID <= 0 || studentID <= 0 || curatorID <= 0 {
 		return models.ErrInvalidInput
 	}
+	// The acting staff member must be the authenticated, current administrator.
 	if _, err := s.requireCurrentStaffAuthorization(ctx, actorID, "administrator"); err != nil {
 		return err
 	}
-	if _, err := s.requireCurrentStaffAuthorization(ctx, curatorID, "curator"); err != nil {
+	// The curator is a separate target principal, not the actor in ctx.
+	if _, err := s.requireTargetStaffAuthorization(ctx, curatorID, "curator"); err != nil {
 		return err
 	}
 	return s.store.AssignStudentCurator(ctx, actorID, studentID, curatorID)

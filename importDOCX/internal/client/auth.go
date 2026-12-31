@@ -14,6 +14,8 @@ import (
 )
 
 const internalTokenHeader = "X-Internal-Service-Token"
+const staffCSRFCookieName = "staff_csrf"
+const staffSessionCookieName = "staff_session"
 
 type StaffIdentity struct {
 	StaffID            int64     `json:"staff_id"`
@@ -73,7 +75,7 @@ func (c *AuthClient) ValidateSession(ctx context.Context, sessionToken, csrfHead
 	req.Header.Set(internalTokenHeader, c.token)
 	if csrfHeader != "" {
 		req.Header.Set("X-CSRF-Token", csrfHeader)
-		req.AddCookie(&http.Cookie{Name: "staff_csrf", Value: csrfCookie})
+		req.AddCookie(&http.Cookie{Name: staffCSRFCookieName, Value: csrfCookie})
 	}
 
 	resp, err := c.http.Do(req)

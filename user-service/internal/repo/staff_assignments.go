@@ -12,6 +12,12 @@ func (r *StaffManagementRepository) AssignStudentCurator(ctx context.Context, ac
 	if r == nil || r.pool == nil || actorID <= 0 || studentID <= 0 || curatorStaffID <= 0 {
 		return ErrInvalidInput
 	}
+	// The service layer has authenticated the administrator and verified the
+	// target curator against Auth. Use the signed User service context for the
+	// cross-staff projection lookup below: actor RLS intentionally exposes only
+	// the actor's own authorization projection. Actor metadata remains attached
+	// so requireActiveRoleTx can still bind the transaction to its live revision.
+	ctx = withUserServiceRLSContext(ctx)
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil { return mapDatabaseError("begin curator assignment", err) }
 	defer func(){ _ = tx.Rollback(ctx) }()

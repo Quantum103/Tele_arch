@@ -352,26 +352,48 @@ func TestStaffManagementRequiresCurrentAuthForCuratorAndStudentOperations(t *tes
 		authclient.StaffAuthorizationSnapshot{StaffID: 42, AuthStatus: "active", RoleCodes: []string{"curator"}, AuthorizationRevision: 3},
 	)
 	management := NewStaffManagementServiceWithAuth(store, auth)
+	// The admin is authenticated in this request, while the curator is a
+	// different target principal. Target-role lookup must not reject that
+	// curator merely because their ID differs from the actor in the context.
+	actorCtx := repository.WithActorRLS(context.Background(), 7, 11, "validated-session-for-staff-7")
 
-	if err := management.AssignCurator(context.Background(), 7, 21, 42); err != nil {
-		t.Fatalf("AssignCurator() error = %v", err)
+	if err := management.AssignCurator(actorCtx, 7, 21, 42); err != nil {
+		t.Fatalf("AssignCurator() with authenticated actor and different curator target error = %v", err)
 	}
 	if store.assignCalls != 1 || store.actorID != 7 || store.studentID != 21 || store.curatorID != 42 {
 		t.Fatalf("curator assignment was not forwarded: %+v", store)
 	}
 
-	if err := management.EndCuratorAssignment(context.Background(), 7, 21); err != nil {
+	if err := management.EndCuratorAssignment(actorCtx, 7, 21); err != nil {
 		t.Fatalf("EndCuratorAssignment() error = %v", err)
 	}
 	if store.endCalls != 1 || store.actorID != 7 || store.studentID != 21 {
 		t.Fatalf("curator unassignment was not forwarded: %+v", store)
 	}
 
-	if err := management.SetStudentLabel(context.Background(), 7, 21, "priority"); err != nil {
+	if err := management.SetStudentLabel(actorCtx, 7, 21, "priority"); err != nil {
 		t.Fatalf("SetStudentLabel() error = %v", err)
 	}
 	if store.labelCalls != 1 || store.actorID != 7 || store.studentID != 21 || store.label != "priority" {
 		t.Fatalf("student label was not forwarded: %+v", store)
+	}
+}
+
+func TestAssignCuratorRejectsTargetWithoutActiveCuratorRole(t *testing.T) {
+	store := &staffManagementStoreStub{}
+	auth := newStaffManagementAuthStub(
+		authclient.StaffAuthorizationSnapshot{StaffID: 7, AuthStatus: "active", RoleCodes: []string{"administrator"}, AuthorizationRevision: 11},
+		authclient.StaffAuthorizationSnapshot{StaffID: 42, AuthStatus: "active", RoleCodes: []string{"administrator"}, AuthorizationRevision: 3},
+	)
+	management := NewStaffManagementServiceWithAuth(store, auth)
+	actorCtx := repository.WithActorRLS(context.Background(), 7, 11, "validated-session-for-staff-7")
+
+	err := management.AssignCurator(actorCtx, 7, 21, 42)
+	if !errors.Is(err, models.ErrUnauthorized) {
+		t.Fatalf("AssignCurator() with non-curator target error = %v, want unauthorized", err)
+	}
+	if store.assignCalls != 0 {
+		t.Fatalf("assignment was persisted for a target without curator role: %+v", store)
 	}
 }
 
@@ -511,8 +533,10 @@ func TestStaffRoleCommandReplaysSameTargetRevisionAfterAmbiguousAuthCommit(t *te
 	// A later command revokes the role and advances the current snapshot to 4.
 	// Replaying the original grant still succeeds with command result revision 3,
 	// while User must project the newer current snapshot (revision 4).
-	auth.snapshots[9].AuthorizationRevision = 4
-	auth.snapshots[9].RoleCodes = []string{}
+	targetSnapshot := auth.snapshots[9]
+	targetSnapshot.AuthorizationRevision = 4
+	targetSnapshot.RoleCodes = []string{}
+	auth.snapshots[9] = targetSnapshot
 	if err := management.AssignStaffRoleWithIdempotencyKey(actorCtx, 5, 9, "curator", key); err != nil {
 		t.Fatalf("replayed grant error = %v", err)
 	}
@@ -557,8 +581,10 @@ func TestStaffRoleRevokeReplaysSameTargetRevisionAfterAmbiguousAuthCommit(t *tes
 
 	// A later command grants the role again; the old revoke key must replay
 	// its immutable command result while projection reflects the newer snapshot.
-	auth.snapshots[9].AuthorizationRevision = 4
-	auth.snapshots[9].RoleCodes = []string{"curator"}
+	targetSnapshot := auth.snapshots[9]
+	targetSnapshot.AuthorizationRevision = 4
+	targetSnapshot.RoleCodes = []string{"curator"}
+	auth.snapshots[9] = targetSnapshot
 	if err := management.RevokeStaffRoleWithIdempotencyKey(actorCtx, 5, 9, "curator", key); err != nil {
 		t.Fatalf("replayed revoke error = %v", err)
 	}
