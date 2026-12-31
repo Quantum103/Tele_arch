@@ -533,8 +533,10 @@ func TestStaffRoleCommandReplaysSameTargetRevisionAfterAmbiguousAuthCommit(t *te
 	// A later command revokes the role and advances the current snapshot to 4.
 	// Replaying the original grant still succeeds with command result revision 3,
 	// while User must project the newer current snapshot (revision 4).
-	auth.snapshots[9].AuthorizationRevision = 4
-	auth.snapshots[9].RoleCodes = []string{}
+	targetSnapshot := auth.snapshots[9]
+	targetSnapshot.AuthorizationRevision = 4
+	targetSnapshot.RoleCodes = []string{}
+	auth.snapshots[9] = targetSnapshot
 	if err := management.AssignStaffRoleWithIdempotencyKey(actorCtx, 5, 9, "curator", key); err != nil {
 		t.Fatalf("replayed grant error = %v", err)
 	}
@@ -579,8 +581,10 @@ func TestStaffRoleRevokeReplaysSameTargetRevisionAfterAmbiguousAuthCommit(t *tes
 
 	// A later command grants the role again; the old revoke key must replay
 	// its immutable command result while projection reflects the newer snapshot.
-	auth.snapshots[9].AuthorizationRevision = 4
-	auth.snapshots[9].RoleCodes = []string{"curator"}
+	targetSnapshot := auth.snapshots[9]
+	targetSnapshot.AuthorizationRevision = 4
+	targetSnapshot.RoleCodes = []string{"curator"}
+	auth.snapshots[9] = targetSnapshot
 	if err := management.RevokeStaffRoleWithIdempotencyKey(actorCtx, 5, 9, "curator", key); err != nil {
 		t.Fatalf("replayed revoke error = %v", err)
 	}
