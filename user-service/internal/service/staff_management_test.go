@@ -352,26 +352,48 @@ func TestStaffManagementRequiresCurrentAuthForCuratorAndStudentOperations(t *tes
 		authclient.StaffAuthorizationSnapshot{StaffID: 42, AuthStatus: "active", RoleCodes: []string{"curator"}, AuthorizationRevision: 3},
 	)
 	management := NewStaffManagementServiceWithAuth(store, auth)
+	// The admin is authenticated in this request, while the curator is a
+	// different target principal. Target-role lookup must not reject that
+	// curator merely because their ID differs from the actor in the context.
+	actorCtx := repository.WithActorRLS(context.Background(), 7, 11, "validated-session-for-staff-7")
 
-	if err := management.AssignCurator(context.Background(), 7, 21, 42); err != nil {
-		t.Fatalf("AssignCurator() error = %v", err)
+	if err := management.AssignCurator(actorCtx, 7, 21, 42); err != nil {
+		t.Fatalf("AssignCurator() with authenticated actor and different curator target error = %v", err)
 	}
 	if store.assignCalls != 1 || store.actorID != 7 || store.studentID != 21 || store.curatorID != 42 {
 		t.Fatalf("curator assignment was not forwarded: %+v", store)
 	}
 
-	if err := management.EndCuratorAssignment(context.Background(), 7, 21); err != nil {
+	if err := management.EndCuratorAssignment(actorCtx, 7, 21); err != nil {
 		t.Fatalf("EndCuratorAssignment() error = %v", err)
 	}
 	if store.endCalls != 1 || store.actorID != 7 || store.studentID != 21 {
 		t.Fatalf("curator unassignment was not forwarded: %+v", store)
 	}
 
-	if err := management.SetStudentLabel(context.Background(), 7, 21, "priority"); err != nil {
+	if err := management.SetStudentLabel(actorCtx, 7, 21, "priority"); err != nil {
 		t.Fatalf("SetStudentLabel() error = %v", err)
 	}
 	if store.labelCalls != 1 || store.actorID != 7 || store.studentID != 21 || store.label != "priority" {
 		t.Fatalf("student label was not forwarded: %+v", store)
+	}
+}
+
+func TestAssignCuratorRejectsTargetWithoutActiveCuratorRole(t *testing.T) {
+	store := &staffManagementStoreStub{}
+	auth := newStaffManagementAuthStub(
+		authclient.StaffAuthorizationSnapshot{StaffID: 7, AuthStatus: "active", RoleCodes: []string{"administrator"}, AuthorizationRevision: 11},
+		authclient.StaffAuthorizationSnapshot{StaffID: 42, AuthStatus: "active", RoleCodes: []string{"administrator"}, AuthorizationRevision: 3},
+	)
+	management := NewStaffManagementServiceWithAuth(store, auth)
+	actorCtx := repository.WithActorRLS(context.Background(), 7, 11, "validated-session-for-staff-7")
+
+	err := management.AssignCurator(actorCtx, 7, 21, 42)
+	if !errors.Is(err, models.ErrUnauthorized) {
+		t.Fatalf("AssignCurator() with non-curator target error = %v, want unauthorized", err)
+	}
+	if store.assignCalls != 0 {
+		t.Fatalf("assignment was persisted for a target without curator role: %+v", store)
 	}
 }
 
