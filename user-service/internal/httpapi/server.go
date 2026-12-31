@@ -173,8 +173,9 @@ func(s *Server)routes(){
  admin.HandleFunc("DELETE /api/v1/staff/admin/students/{studentID}/curator",s.staffAdminEndCurator)
  admin.HandleFunc("POST /api/v1/staff/admin/staff/{staffID}/roles",s.staffAssignRole)
  admin.HandleFunc("DELETE /api/v1/staff/admin/staff/{staffID}/roles/{roleCode}",s.staffRevokeRole)
- // Auth owns credentials, MFA challenges, and staff account lifecycle. The
- // current Auth contract does not expose those operations, so fail closed.
+ // Auth owns credentials, MFA challenges, and staff account lifecycle.
+ // These administrator-guarded endpoints orchestrate mutations through
+ // Auth's internal service-token-protected lifecycle contract.
  admin.HandleFunc("GET /api/v1/staff/admin/staff",s.staffListAccounts)
  admin.HandleFunc("POST /api/v1/staff/admin/staff",s.staffCreateAccount)
  admin.HandleFunc("PATCH /api/v1/staff/admin/staff/{staffID}/status",s.staffSetAccountStatus)
