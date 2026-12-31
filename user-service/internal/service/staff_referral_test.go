@@ -250,7 +250,9 @@ func TestCreateLessonReferralLinkGeneratesOpaqueTelegramToken(t *testing.T) {
 	store := &staffReferralTestStore{lessonLink: domain.StaffLessonReferralLink{
 		CourseTitle: "Основы Библии", LessonTitle: "Начало изучения",
 	}}
-	result, err := NewStaffReferralService(store).CreateLessonReferralLink(context.Background(), 42, 10, 100)
+	service := NewStaffReferralService(store)
+	service.SetLessonReferralCatalog(&staffReferralCatalogTestStub{target: domain.StaffLessonReferralLink{CourseTitle: "Основы Библии", LessonTitle: "Начало изучения"}})
+	result, err := service.CreateLessonReferralLink(context.Background(), 42, 10, 100)
 	if err != nil {
 		t.Fatalf("CreateLessonReferralLink() error = %v", err)
 	}
