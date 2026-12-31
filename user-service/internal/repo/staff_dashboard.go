@@ -32,6 +32,12 @@ func (r *StaffManagementRepository) GetDashboardIdentityStatistics(
 		return models.DashboardIdentitySnapshot{}, ErrInvalidInput
 	}
 
+	// The internal Lessons endpoint has already authenticated its service caller,
+	// and the service layer has checked the staff member's current Auth roles.
+	// Preserve an authenticated actor scope when present; otherwise use the
+	// least-privilege, signed User service RLS context for this cross-row read.
+	ctx = withSystemAccess(ctx)
+
 	students, err := r.ListStudentsForStaff(ctx, staffID)
 	if err != nil {
 		return models.DashboardIdentitySnapshot{}, err
